@@ -143,7 +143,7 @@ class DiskManager:
 ```
 
 - One file per table (and one file per column in the column layout).
-- **Page 0 is the file header page:** page count and head of the free-page list.
+- **Page 0 is the file header page:** magic, format version, page count, and the list of freed page ids (up to 1,021; extra freed pages are simply not reused, a documented limitation).
 - Counts `disk_reads` and `disk_writes`; the M1 benchmarks need these numbers.
 
 ## 3.4 Buffer Pool (P2)
@@ -153,7 +153,7 @@ class BufferPool:
     def __init__(self, disk_manager, num_frames, policy="lru")
     def fetch_page(self, file_id, page_id) -> Page   # pin_count += 1
     def unpin_page(self, file_id, page_id, is_dirty)
-    def new_page(self, file_id) -> Page
+    def new_page(self, file_id, page_type=PageType.HEAP) -> Page
     def flush_page(self, file_id, page_id)
     def flush_all(self)
     stats: hits, misses, evictions, dirty_writebacks
@@ -168,6 +168,8 @@ class BufferPool:
 3. If the victim is dirty, write it to disk first.
 4. Read the requested page into the frame.
 
+Also provided: `delete_page(file_id, page_id)`, and a `with bp.page(file_id, page_id, write=True) as page:` helper that always unpins, even on errors. Pages are checksum-verified when read (`CorruptPageError`) and the checksum is refreshed on write-back.
+
 **Hard rule:** a page with `pin_count > 0` can never be evicted. If every frame is pinned, raise a clear `BufferPoolFullError`.
 
 ## 3.5 Replacement Policies (P2)
@@ -180,8 +182,8 @@ class Replacer(ABC):
 ```
 
 - **LRU:** `OrderedDict`; every access calls `move_to_end`; evict takes the first evictable entry.
-- **FIFO:** `deque` in insertion order; access does **not** change the order.
-- **Clock (optional, enriches the benchmark):** reference bit plus rotating hand.
+- **FIFO:** `OrderedDict` in arrival order (O(1) removal); access does **not** change the order.
+- **Clock:** reference bit plus rotating hand (second chance). Implemented, so the benchmark compares three policies.
 
 Selected by parameter, e.g. `BufferPool(..., policy="fifo")`. This is what *configurable* means in the rubric.
 
@@ -363,7 +365,7 @@ class BPlusTree:
 - `temperature_readings`: every fridge, freezer, and delivery truck has a sensor that reports every minute. Food safety depends on this cold-chain data: if a batch stayed above its category's `max_temp_c` too long, it must be discarded. Append-only time series is the textbook LSM workload.
 - `inventory_events`: every donation that enters, leaves, or moves between warehouses is appended as an event; current stock is derived from this log.
 
-Key design: `(sensor_id, ts)` for readings and `(donation_id, ts)` for events, so range scans over one sensor's history are sequential.
+Key design: `(sensor_id, ts)` for readings and `(donation_id, ts, event_id)` for events. LSM keys must be unique (a second `put` overwrites the first), and one transfer produces two events for the same donation at the same moment, so `event_id` is part of the key. Both keys start with the entity id, so a range scan over one sensor's or one donation's history is sequential.
 
 **Components**
 
