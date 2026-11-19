@@ -200,7 +200,7 @@ Maintain a simple **free space map** (free bytes per page) so inserts do not sca
 
 ## 3.7 Column Layout: ColumnStore (P3)
 
-- **One file per column**, e.g. `donations.quantity_kg.col`.
+- **One file per column**, e.g. `donations.original_kg.col`.
 - Fixed-width columns: row `i` lives on page `i // values_per_page` at slot `i % values_per_page`. No directory needed.
 - VARCHAR columns: offset array + data area inside each page.
 - Deletes: a separate **deletion bitmap** column.
@@ -223,19 +223,42 @@ t.insert({...}); t.get(rid); t.scan(); t.delete(rid)
 
 Everything above the storage layer (indexes, query executor) talks only to `Table` and never needs to know the layout underneath.
 
-## 3.9 FoodBridge Data for M1 (P4)
+## 3.9 FoodBridge Data Model (P4)
 
-| Table | Columns | Access pattern |
+The full schema has 13 tables. All of them are defined in the catalog from M1 so the data generator, benchmarks, and later milestones share one schema. `region_id` is the shard key for M5.
+
+| Table | Key columns | Workload → index |
 |---|---|---|
-| `donors` | donor_id, name, donor_type (restaurant / supermarket / hotel), governorate | read-mostly |
-| `warehouses` | warehouse_id, name, kind (central / distribution), governorate, capacity_kg, has_cold_storage | read-mostly |
-| `charities` | charity_id, name, governorate, storage_capacity_kg, weekly_need_kg | read-mostly |
-| `food_categories` | category_id, name (rice, bread, dairy, meat, vegetables, cooked meals, ...), perishable, max_temp_c | static |
-| `donations` | donation_id, donor_id, warehouse_id, category_id, quantity_kg, available_kg, donated_at, expires_at, status | read-heavy |
-| `temperature_readings` | sensor_id, warehouse_id, ts, temp_c | **write-heavy** (one reading per sensor per minute) |
-| `inventory_events` | event_id, donation_id, warehouse_id, event_type (in / out / transfer / discard), quantity_kg, ts | **write-heavy** (append-only log) |
+| `regions` | region_id, name (Cairo, Giza, ...) | static · shard key |
+| `warehouses` | warehouse_id, region_id, name, kind (central / distribution), capacity_kg, has_cold_storage | read → B+ Tree |
+| `donors` | donor_id, region_id, name, donor_type (restaurant / supermarket / hotel / bakery) | read → B+ Tree |
+| `charities` | charity_id, region_id, name, storage_capacity_kg | read → B+ Tree |
+| `food_categories` | category_id, name, perishable, max_temp_c (16 categories) | static |
+| `donations` | donation_id, donor_id, category_id, original_kg, donated_at, expires_at, certificate_ref | read-heavy → B+ Tree |
+| `inventory` | donation_id, warehouse_id, available_kg | hot rows → B+ Tree |
+| `allocations` | allocation_id, donation_id, charity_id, warehouse_id, kg, status (reserved / picked_up / delivered / cancelled), created_at | read/write → B+ Tree |
+| `transfers` | transfer_id, donation_id, from_warehouse, to_warehouse, kg, status, ts | write → B+ Tree |
+| `shipments` | shipment_id, type (pickup / delivery), donation_id or allocation_id, status, ts, receipt_ref | write → B+ Tree |
+| `charity_needs` | charity_id, category_id, weekly_kg | read → B+ Tree |
+| `temperature_readings` | sensor_id, warehouse_id, ts, temp_c | **write-heavy → LSM** |
+| `inventory_events` | event_id, donation_id, warehouse_id, event_type (in / out / transfer / discard), kg, ts | **write-heavy → LSM** |
 
-`data_gen/foodbridge_gen.py` generates, for example, 200 donors, 10 warehouses (2 central, 8 distribution), 100 charities, 16 food categories, 100,000 donations, and 1,000,000 temperature readings with a **fixed seed**. Perishable categories get short expiry windows (hours); dry goods get long ones (months). The dataset must be much larger than the buffer pool, otherwise the cache benchmarks show nothing.
+**One source of truth for quantities**
+- `donations` is immutable: it stores the original amount only.
+- `inventory` is the only place that holds the current available amount, per lot **per warehouse** (a lot can be split across warehouses after a transfer).
+- `inventory_events` is the append-only history of every change.
+- A claim updates `inventory`, `allocations`, and `inventory_events` together; a transfer updates `inventory` on two warehouses, `transfers`, and `inventory_events` together. In M1–M2 these are plain writes; in M4–M5 they become transactions.
+
+**Why each new table matters later**
+- `regions`: shard key (M5) and an extra join dimension (M3).
+- `allocations`, `inventory`: the concurrent-claim transaction (M4).
+- `transfers`: the cross-node transaction with 2PC (M5).
+- `charity_needs`: the 16-dimensional need vector of each charity for exact top-k search (M5).
+- `shipments`, `donations.certificate_ref`: object-storage references (M2).
+
+**Dataset (default):** `data_gen/foodbridge_gen.py` generates 10 regions, 10 warehouses (2 central, 8 distribution), 200 donors, 100 charities with needs in all 16 categories, 100,000 donations with their inventory rows, a mix of allocations, transfers, and shipments, and 1,000,000 temperature readings, all with a **fixed seed**. Perishable categories get short expiry windows (hours); dry goods get long ones (months). The dataset must be much larger than the buffer pool, otherwise the cache benchmarks show nothing.
+
+**M1 benchmark tables:** `donations` (row vs column, buffer policies) and `temperature_readings` (column scans).
 
 ## 3.10 M1 Tests
 
@@ -267,7 +290,7 @@ Metrics: hit ratio, disk reads, elapsed time (ms).
 
 | Query | Expected winner |
 |---|---|
-| Total `quantity_kg` donated over all donations (waste-reduction analytics) | Column, by a large margin |
+| Total `original_kg` donated over all donations (waste-reduction analytics) | Column, by a large margin |
 | `AVG(temp_c)` over all temperature readings | Column, by a large margin |
 | Fetch one full donation by ID | Row |
 | Insert 10,000 donations | Row |
@@ -280,7 +303,7 @@ Output: raw CSV in `benchmarks/results/`, labeled charts in `benchmarks/plots/`.
 
 ## 4.1 Object Storage (P3)
 
-**FoodBridge use:** food-safety certificates from donors (PDF), photos of donations at pickup, and delivery receipts signed by charities.
+**FoodBridge use:** food-safety certificates from donors (PDF, referenced by `donations.certificate_ref`), and pickup photos and delivery receipts (referenced by `shipments.receipt_ref`).
 
 - A separate blob file. Large blobs are split into chunks stored in **blob pages** (`page_type = blob`) linked by `next_page_id`, all going through the same buffer pool.
 - The table record only stores an `object_ref` (first page_id + total size).
@@ -332,7 +355,7 @@ class BPlusTree:
 - **Duplicate keys** (e.g. thousands of donations with `category_id = 3`): store the composite key `(key, RID)` so every entry is unique.
 - **Delete:** remove from the leaf **without merge/redistribute**, and document this as a known limitation (many production systems do the same). Implement merging only if time allows.
 
-**FoodBridge indexes:** `donation_id` (equality), `expires_at` (range: "donations expiring in the next 3 hours" — the most important query in the system, since perishable food must be allocated before it spoils), `(category_id, warehouse_id)` (composite: "available dairy in warehouse W").
+**FoodBridge indexes:** `donation_id` (equality), `expires_at` (range: "donations expiring in the next 3 hours" — the most important query in the system, since perishable food must be allocated before it spoils), `(warehouse_id, donation_id)` on `inventory` (composite: "everything available in warehouse W"), and `region_id` on warehouses, donors, and charities.
 
 ## 4.4 LSM Tree (P2) — 4 marks
 
@@ -376,7 +399,7 @@ class IndexManager:
 - `write_ratio > 0.6` → **LSM**
 - otherwise, or if `range_ratio > 0.3` → **B+ Tree**
 
-**Demo:** the sensor-ingest workload on `temperature_readings` (≈95% writes) selects LSM; the lookup workload on `donations` and `charities` (≈90% reads) selects B+ Tree. Optional: simulate a busy evening when restaurants close and donations flood in, so the `donations` workload shifts toward writes and the recommendation changes with it.
+**Demo:** the sensor-ingest workload on `temperature_readings` (≈95% writes) selects LSM; the lookup workload on `donations`, `charities`, and `charity_needs` (≈90% reads) selects B+ Tree. Optional: simulate a busy evening when restaurants close and donations and allocations flood in, so the workload on `allocations` shifts toward writes and the recommendation changes with it.
 
 ## 4.6 Mini Query Language (P4)
 
@@ -385,8 +408,9 @@ The M2 deliverable must "execute simple SQL-like indexed queries". Build a **rea
 ```sql
 INSERT INTO donations VALUES (...)
 SELECT * FROM donations WHERE donation_id = 'DON-10231'
-SELECT donation_id, available_kg FROM donations WHERE expires_at BETWEEN '2026-11-20 18:00' AND '2026-11-20 21:00'
-SELECT * FROM donations WHERE category_id = 3 AND warehouse_id = 'WH-CAI-01'
+SELECT donation_id, original_kg FROM donations WHERE expires_at BETWEEN '2026-11-20 18:00' AND '2026-11-20 21:00'
+SELECT donation_id, available_kg FROM inventory WHERE warehouse_id = 'WH-CAI-01'
+SELECT * FROM charity_needs WHERE charity_id = 'CH-042'
 SELECT ts, temp_c FROM temperature_readings WHERE sensor_id = 'S-17' AND ts BETWEEN '2026-11-20 00:00' AND '2026-11-20 06:00'
 CREATE INDEX idx_expiry ON donations (expires_at) USING BPLUS | LSM | AUTO
 ```
