@@ -108,13 +108,21 @@ A detailed description is available in [docs/architecture.md](docs/architecture.
 
 | Table | Description | Workload |
 |---|---|---|
-| `donors` | Restaurants, supermarkets, hotels, and bakeries that donate food | Read-mostly |
+| `regions` | Areas served by the network; the shard key for distribution | Static |
 | `warehouses` | Central warehouses and distribution centers, with capacity and cold storage | Read-mostly |
-| `charities` | Charities and community kitchens, with capacity and weekly needs | Read-mostly |
+| `donors` | Restaurants, supermarkets, hotels, and bakeries that donate food | Read-mostly |
+| `charities` | Charities and community kitchens, with storage capacity | Read-mostly |
 | `food_categories` | 16 categories with perishability and maximum safe temperature | Static |
-| `donations` | Each donation: category, quantity, available quantity, expiry, status | Read-heavy |
+| `donations` | Original donated lots: category, original quantity, expiry (immutable) | Read-heavy |
+| `inventory` | Current available quantity of each lot in each warehouse | Hot, concurrent updates |
+| `allocations` | Food reserved for charities and its status | Read/write |
+| `transfers` | Movements of stock between warehouses | Write |
+| `shipments` | Pickups from donors and deliveries to charities, with receipts | Write |
+| `charity_needs` | Weekly need of each charity per food category | Read-mostly |
 | `temperature_readings` | Per-minute readings from warehouse and truck sensors | Write-heavy |
-| `inventory_events` | Append-only log of food entering, leaving, or moving between warehouses | Write-heavy |
+| `inventory_events` | Append-only log of every stock change | Write-heavy |
+
+`donations` keeps the original amount only, `inventory` is the single source of truth for what is available now, and `inventory_events` records how it got there.
 
 All data is synthetic and generated reproducibly with a fixed random seed.
 
@@ -157,7 +165,7 @@ python cli.py --data-dir data/ --buffer-frames 64 --policy lru
 
 ```sql
 -- Donations expiring in the next three hours
-SELECT donation_id, available_kg
+SELECT donation_id, original_kg
 FROM donations
 WHERE expires_at BETWEEN '2026-11-20 18:00' AND '2026-11-20 21:00';
 
