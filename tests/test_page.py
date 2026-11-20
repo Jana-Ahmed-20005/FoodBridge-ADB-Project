@@ -382,3 +382,14 @@ def test_invalid_record_type():
 
     with pytest.raises(TypeError):
         page.insert_record("Hello")
+
+
+def test_set_page_type():
+    page = Page(1)
+    page.insert_record(b"x")
+
+    page.set_page_type(PageType.BTREE_LEAF)
+
+    assert page.page_type == PageType.BTREE_LEAF
+    assert page.get_record(0) == b"x"
+    assert page.verify_checksum()
