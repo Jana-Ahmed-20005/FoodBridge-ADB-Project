@@ -143,7 +143,9 @@ class DiskManager:
 ```
 
 - One file per table (and one file per column in the column layout).
-- **Page 0 is the file header page:** magic, format version, page count, and the list of freed page ids (up to 1,021; extra freed pages are simply not reused, a documented limitation).
+- **Page 0 is the file header page** (always 4096 bytes, never encrypted, CRC32-protected): magic, format version (2), encoding mode, physical page size, a random file UUID, a key fingerprint, page count, and the list of freed page ids (up to 1,012; extra freed pages are simply not reused, a documented limitation).
+- **Logical vs physical page size:** the engine always sees 4096-byte pages. On disk, an AES-GCM page takes 4128 bytes, so data page `n` starts at `4096 + (n - 1) × physical_page_size`.
+- Opening a file with the wrong codec (in either direction) or the wrong key fails immediately with a clear error.
 - Counts `disk_reads` and `disk_writes`; the M1 benchmarks need these numbers.
 
 ## 3.4 Buffer Pool (P2)
@@ -317,23 +319,29 @@ class ObjectStore:
     def delete(self, ref: ObjectRef)
 ```
 
-## 4.2 Encryption Hook (P3)
+## 4.2 Encryption Hook (P3 codec, P2 disk layout)
 
-The requirement is an **extension point**, not strong security.
+The requirement is an **extension point**. We implement it with **AES-GCM** rather than AES-CTR: CTR does not detect tampering, and a nonce derived from `(file_id, page_id)` would be reused every time a page is rewritten.
 
 ```python
 class PageCodec(ABC):
-    def encode(self, page_bytes) -> bytes   # before writing to disk
-    def decode(self, page_bytes) -> bytes   # after reading from disk
-class NoOpCodec(PageCodec): ...             # default
-class AESCodec(PageCodec): ...              # AES-CTR keeps the page size unchanged
+    mode: int        # 0 = none, 1 = AES-GCM (stored in the file header)
+    overhead: int    # extra bytes per page on disk (0 or 32)
+    def key_id(self) -> bytes                      # 8-byte key fingerprint, never the key
+    def encode(self, page_bytes, aad) -> bytes      # before writing to disk
+    def decode(self, stored_bytes, aad) -> bytes    # after reading from disk
+class NoOpCodec(PageCodec): ...                     # default, used by the benchmarks
+class AESGCMCodec(PageCodec): ...                   # "FBG1" | nonce 12 | ciphertext 4096 | tag 16
 ```
 
-The `DiskManager` calls `codec.encode` in `write_page` and `codec.decode` in `read_page`.
+- A fresh random nonce on every write.
+- `aad = file_uuid + page_id`, so a page only decrypts at the position it was written to: moving or copying encrypted pages is detected (`PageAuthError`).
+- The DiskManager stores `mode`, the physical page size (4096 + overhead), the file UUID and `key_id` in each file header, and validates them on open.
+- Nothing above the DiskManager changes: pages stay 4096 bytes for the Page class, the buffer pool, and every index.
 
-**Security rule:** the encryption key must never be hard-coded or committed to GitHub. Read it from an environment variable (`FOODBRIDGE_KEY`) and keep `.env` in `.gitignore`.
+**Security rule:** the encryption key must never be hard-coded or committed to GitHub. Read it from an environment variable (`FOODBRIDGE_KEY`, hex) and keep `.env` in `.gitignore`.
 
-**Test:** write a page with `AESCodec`, read the raw file bytes and confirm they are not plaintext, then read through the engine and confirm the original data comes back.
+**Tests:** raw file is not plaintext; flipped bits, moved pages, pages copied from another file, the wrong key, and the wrong codec are all rejected; the buffer pool works unchanged on encrypted files.
 
 ## 4.3 B+ Tree (P1) — 5 marks
 
@@ -429,7 +437,8 @@ CREATE INDEX idx_expiry ON donations (expires_at) USING BPLUS | LSM | AUTO
 | **LSM vs dict:** same approach; deletes and compaction never resurrect old values | P2 |
 | Bloom filter: no false negatives | P2 |
 | Object store round-trip for a blob larger than one page | P3 |
-| Codec round-trip and raw file is not plaintext | P3 |
+| Codec round-trip, tamper detection, wrong key (codec) | P3 |
+| Encrypted page layout, moved/copied pages, wrong codec or key on open (disk manager) | P2 |
 | Parser rejects malformed input safely | P4 |
 
 ## 4.8 M2 Benchmarks (P4, with P1 and P2) — 3 marks
