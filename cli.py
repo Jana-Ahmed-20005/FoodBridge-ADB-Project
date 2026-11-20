@@ -34,7 +34,7 @@ def main():
                 print(f"... ({len(res.rows)} total rows)")
             return
 
-        print("FoodBridge DB — type SQL-like commands, 'stats', or 'exit'.")
+        print("FoodBridge DB — type SQL-like commands, 'tables', 'stats', or 'exit'.")
         while True:
             try:
                 line = input("fbdb> ").strip()
@@ -43,10 +43,14 @@ def main():
                 break
             if not line:
                 continue
-            if line.lower() in ("exit", "quit"):
+            cmd = line.rstrip(";").strip().lower()
+            if cmd in ("exit", "quit", ".exit", ".quit"):
                 break
-            if line.lower() == "stats":
+            if cmd in ("stats", ".stats"):
                 print(f"BufferPool: {db.bp.stats} | Disk reads={db.disk.disk_reads}, writes={db.disk.disk_writes}")
+                continue
+            if cmd in ("tables", ".tables", "show tables"):
+                print(f"Tables: {sorted(db.tables.keys())}")
                 continue
             try:
                 res = db.execute(line)

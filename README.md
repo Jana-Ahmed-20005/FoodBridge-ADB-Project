@@ -1,10 +1,10 @@
-<div align="center">
+﻿<div align="center">
 
-# 🍞 FoodBridge DB
+# ðŸž FoodBridge DB
 
 **A distributed database engine, built from scratch, for redistributing surplus food**
 
-CSAI 302 · Advanced Database Systems · Fall 2026
+CSAI 302 Â· Advanced Database Systems Â· Fall 2026
 
 </div>
 
@@ -18,11 +18,11 @@ Every day, restaurants, hotels, and supermarkets throw away food that is still s
 
 ```
 Donors (restaurants, supermarkets, hotels)
-        │  donate surplus food
-        ▼
-Central warehouses ──► Distribution centers
-        │  store, monitor, allocate
-        ▼
+        â”‚  donate surplus food
+        â–¼
+Central warehouses â”€â”€â–º Distribution centers
+        â”‚  store, monitor, allocate
+        â–¼
 Charities & community kitchens
 ```
 
@@ -57,7 +57,7 @@ Food redistribution is a demanding workload. Each requirement of the network map
 
 **Partial claims as one transaction.** A charity claims 20 of 50 meals. Reducing the donation's available quantity, creating the pickup, and updating the charity's needs happen atomically: all succeed or none do.
 
-**Cold-chain monitoring.** Thousands of temperature readings stream in every minute. When a batch of meat stays above 4 °C for too long, the system flags it as unsafe.
+**Cold-chain monitoring.** Thousands of temperature readings stream in every minute. When a batch of meat stays above 4 Â°C for too long, the system flags it as unsafe.
 
 **Cross-region transfer.** Food moves from a central warehouse on one node to a distribution center on another. Two-phase commit ensures stock is never lost or counted twice, even if a node fails mid-transfer.
 
@@ -72,7 +72,7 @@ flowchart TD
     CLI[CLI / API] --> QP[Query Parser]
     QP --> OPT[Cost-Based Optimizer]
     OPT --> EX[Vectorized Executor]
-    EX --> TX[Transaction Manager<br/>MVCC · Locks · WAL]
+    EX --> TX[Transaction Manager<br/>MVCC Â· Locks Â· WAL]
     EX --> IDX[Index Manager]
     IDX --> BPT[B+ Tree]
     IDX --> LSM[LSM Tree]
@@ -81,7 +81,7 @@ flowchart TD
     TBL --> ROW[Row Store]
     TBL --> COL[Column Store]
     TBL --> OBJ[Object Store]
-    BPT --> BUF[Buffer Pool<br/>LRU · FIFO · Clock]
+    BPT --> BUF[Buffer Pool<br/>LRU Â· FIFO Â· Clock]
     ROW --> BUF
     COL --> BUF
     OBJ --> BUF
@@ -89,7 +89,7 @@ flowchart TD
     DM --> ENC[Encryption Hook]
     ENC --> DISK[(Data Files)]
     TX --> REC[ARIES Recovery]
-    EX --> DIST[Distributed Layer<br/>Sharding · Replication · Raft · 2PC]
+    EX --> DIST[Distributed Layer<br/>Sharding Â· Replication Â· Raft Â· 2PC]
 ```
 
 | Layer | Responsibility |
@@ -158,7 +158,7 @@ python -m data_gen.foodbridge_gen --donors 200 --charities 100 \
 ### Start the CLI
 
 ```bash
-python cli.py --data-dir data/ --buffer-frames 64 --policy lru
+python cli.py --data-dir db_store/ --load-csv data/ --buffer-frames 64 --policy lru
 ```
 
 ### Example queries
@@ -208,17 +208,17 @@ Raw results are saved to `benchmarks/results/` and charts to `benchmarks/plots/`
 
 ```
 FoodBridge-ADB-Project/
-├── engine/
-│   ├── storage/       # pages, records, disk manager, buffer pool, row/column/object stores
-│   ├── index/         # B+ Tree, LSM Tree, index manager
-│   ├── query/         # tokenizer, parser, executor
-│   ├── catalog.py     # schemas and index metadata
-│   └── table.py       # unified table API
-├── data_gen/          # reproducible synthetic data generator
-├── tests/             # correctness and integration tests
-├── benchmarks/        # benchmark scripts, raw results, plots
-├── docs/              # architecture, design decisions, plans, report
-└── cli.py             # command-line client
+â”œâ”€â”€ engine/
+â”‚   â”œâ”€â”€ storage/       # pages, records, disk manager, buffer pool, row/column/object stores
+â”‚   â”œâ”€â”€ index/         # B+ Tree, LSM Tree, index manager
+â”‚   â”œâ”€â”€ query/         # tokenizer, parser, executor
+â”‚   â”œâ”€â”€ catalog.py     # schemas and index metadata
+â”‚   â””â”€â”€ table.py       # unified table API
+â”œâ”€â”€ data_gen/          # reproducible synthetic data generator
+â”œâ”€â”€ tests/             # correctness and integration tests
+â”œâ”€â”€ benchmarks/        # benchmark scripts, raw results, plots
+â”œâ”€â”€ docs/              # architecture, design decisions, plans, report
+â””â”€â”€ cli.py             # command-line client
 ```
 
 ---
@@ -227,7 +227,7 @@ FoodBridge-ADB-Project/
 
 - [Architecture](docs/architecture.md)
 - [Design Decisions](docs/decisions.md)
-- [Implementation Plan: Milestones 1–2](docs/implementation_plan_m1_m2.md)
+- [Implementation Plan: Milestones 1â€“2](docs/implementation_plan_m1_m2.md)
 
 ---
 
@@ -244,6 +244,7 @@ FoodBridge-ADB-Project/
 
 <div align="center">
 
-Developed for **CSAI 302 Advanced Database Systems** · School of Computational Sciences and Artificial Intelligence · Zewail City
+Developed for **CSAI 302 Advanced Database Systems** Â· School of Computational Sciences and Artificial Intelligence Â· Zewail City
 
 </div>
+
