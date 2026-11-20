@@ -1,0 +1,9 @@
+{
+  "python": "3.14.10",
+  "os": "Windows-11-10.0.26300-SP0",
+  "machine": "AMD64",
+  "processor": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
+  "cpu_count": 16,
+  "seed": 42,
+  "m2_donations": 5000
+}
