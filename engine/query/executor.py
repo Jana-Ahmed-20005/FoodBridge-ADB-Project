@@ -15,6 +15,7 @@ from engine.index.bplus_tree import BPlusTree
 from engine.index.index_manager import IndexManager
 from engine.index.lsm.lsm_tree import LSMTree
 from engine.storage.buffer_pool import BufferPool
+from engine.storage.codec import AESGCMCodec, NoOpCodec
 from engine.storage.disk_manager import DiskManager
 from engine.storage.record import ColumnType, Schema
 from engine.storage.heap_file import RID
@@ -45,7 +46,11 @@ class DatabaseEngine:
     ):
         self.data_dir = data_dir
         os.makedirs(data_dir, exist_ok=True)
-        self.disk = DiskManager(data_dir)
+        # Enable at-rest page encryption when FOODBRIDGE_KEY is configured.
+        # Without the variable, retain the default unencrypted mode for tests/dev.
+        key_configured = bool(os.environ.get("FOODBRIDGE_KEY", "").strip())
+        page_codec = AESGCMCodec() if key_configured else NoOpCodec()
+        self.disk = DiskManager(data_dir, codec=page_codec)
         self.bp = BufferPool(self.disk, num_frames=buffer_frames, policy=policy)
         self.catalog = Catalog(data_dir)
         self.index_manager = IndexManager()
@@ -176,7 +181,7 @@ class DatabaseEngine:
             raise KeyError(f"Unknown table: {table_name}")
         tbl = self.tables[table_name]
         resolved = self.index_manager.recommend(table_name) if kind == "auto" else kind
-        self.catalog.create_index(index_name, table_name, columns, kind)
+        self.catalog.create_index(index_name, table_name, columns, resolved)
 
         idx_obj = self._instantiate_index(index_name, tbl.schema, columns, resolved)
         meta = {

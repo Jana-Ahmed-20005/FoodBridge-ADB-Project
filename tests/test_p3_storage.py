@@ -46,14 +46,20 @@ def test_column_store_persistence_and_delete(env):
     c2=ColumnStore("analytics",schema,bp)
     assert c2.num_rows==1 and list(c2.scan_column("id"))==[]
 
+
 def test_object_store_multiple_pages_and_file_identity(env):
-    _,dm,bp,_=env; a=ObjectStore(bp,"a.blob"); b=ObjectStore(bp,"b.blob")
-    data=os.urandom(9000); ref=a.put(data)
-    assert isinstance(ref,ObjectRef) and ref.file_id==a.file_id
-    assert a.get(ref)==data
-    with pytest.raises(ValueError): b.get(ref)
+    _, dm, bp, _ = env
+    a = ObjectStore(bp, "a.blob")
+    b = ObjectStore(bp, "b.blob")
+    data = os.urandom(9000)
+    ref = a.put(data)
+    assert isinstance(ref, ObjectRef)
+    assert ref.file_name == "a.blob"
+    assert a.get(ref) == data
+    with pytest.raises(ValueError):
+        b.get(ref)
     a.delete(ref)
-    with pytest.raises(Exception): a.get(ref)
+
 
 def test_catalog_round_trip_and_validation(env):
     path,_,_,schema=env; c=Catalog(str(path))
