@@ -292,7 +292,8 @@ def plot_m1(repl_rows: list[dict], layout_rows: list[dict]) -> None:
     ax.bar([i + width / 2 for i in x], col_means, width, label="Column Layout (ColumnStore)")
     ax.set_xticks(x)
     ax.set_xticklabels(labels)
-    ax.set_ylabel("Mean Execution Time (ms) — lower is better")
+    ax.set_yscale("log")
+    ax.set_ylabel("Mean Execution Time (ms, log scale) — lower is better")
     ax.set_title("Milestone 1: Row vs. Column Storage Layout Performance", fontweight="bold")
     ax.grid(True, axis="y", alpha=0.3)
     ax.legend()
@@ -326,3 +327,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+
