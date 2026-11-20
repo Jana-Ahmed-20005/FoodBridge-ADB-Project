@@ -5,5 +5,7 @@
   "processor": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
   "cpu_count": 16,
   "seed": 42,
-  "m2_donations": 5000
+  "m1_donations": 25000,
+  "m1_layout_rows": 1200,
+  "m1_queries": 8000
 }
