@@ -166,7 +166,6 @@ def test_io_counters(tmp_path):
 
 
 class XorCodec(PageCodec):
-    """Toy 'encryption' just to prove the hook is called on every page."""
     mode = 7
     overhead = 0
 

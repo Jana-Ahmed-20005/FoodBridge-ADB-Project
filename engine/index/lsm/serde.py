@@ -1,25 +1,6 @@
 """Turning LSM keys and values into bytes and back.
 
 Owner: P2
-
-We can't use pickle (the project rules forbid it as a storage format, and it is
-unsafe to load anyway), so this is a tiny tagged format of our own. Each value
-starts with one tag byte:
-
-    b"i"  int     8-byte signed
-    b"f"  float   8-byte double
-    b"?"  bool    1 byte
-    b"s"  str     4-byte length + UTF-8
-    b"b"  bytes   4-byte length + raw bytes
-    b"t"  tuple   2-byte item count + the items, each encoded the same way
-
-Tuples matter because our LSM keys are composite: temperature_readings is
-keyed by (sensor_id, ts) and inventory_events by (donation_id, ts). Values are
-usually RIDs, i.e. (page_id, slot_id) tuples.
-
-Python compares the decoded keys, so ordering is whatever Python's ordering is.
-That means one LSM tree should use one key shape: mixing ("S-1", 5) with 7
-would fail when they are compared.
 """
 import struct
 

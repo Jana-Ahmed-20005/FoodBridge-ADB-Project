@@ -1,48 +1,4 @@
-"""Disk manager: the only part of the engine that touches data files.
-
-Owner: P2
-
-Everything above us (buffer pool, heap files, B+ Tree pages) thinks in terms of
-(file_id, page_id) and plain 4096-byte pages. This module turns that into
-"seek to the right offset in this file and read/write one page", passing every
-data page through the codec (encryption hook) on the way.
-
-Logical vs physical page size
------------------------------
-A page is always 4096 bytes for the rest of the engine (the logical size).
-On disk it may be bigger: AES-GCM adds 32 bytes (magic, nonce, tag), so each
-encrypted page takes 4128 bytes (the physical size). The header page is never
-encrypted and is always 4096 bytes, which gives:
-
-    offset(page_id) = 4096 + (page_id - 1) * physical_page_size
-
-File layout
------------
-Page 0 of every file is a plain header page owned by the disk manager:
-
-    offset  size  field
-    0       4     magic  b"FBDB"
-    4       2     format version (2)
-    6       1     encoding mode (0 = none, 1 = AES-GCM)
-    7       1     reserved
-    8       4     physical page size (4096 or 4128)
-    12      16    file uuid  (random, fixed for the life of the file)
-    28      8     key id     (fingerprint of the key; zeros if unencrypted)
-    36      4     page_count (includes page 0 itself)
-    40      2     free_count
-    42      ...   free page ids (uint32 each)
-    4092    4     CRC32 of bytes 0..4091
-
-Data pages start at page 1. Freed pages go into the free list and are handed
-out again before the file grows.
-
-Why the file uuid: the codec authenticates each page together with
-(file uuid, page id), so an encrypted page only decrypts where it was written.
-file_id can't be used for that: it is just the order in which files were
-opened in this process and can differ after a restart.
-
-Files are opened unbuffered, so every write goes straight to the OS. sync()
-additionally forces it onto the physical disk with fsync.
+"""Disk manager: the only part of the engine that touches data files. Owner: P2
 """
 import os
 import struct
@@ -99,9 +55,7 @@ class DiskManager:
         self._ids_by_name: dict[str, int] = {}
         self._next_file_id = 0
 
-    # ------------------------------------------------------------------
     # Files
-    # ------------------------------------------------------------------
 
     def open_file(self, file_name: str) -> int:
         """Open (or create) a data file and return its file_id.
@@ -160,9 +114,7 @@ class DiskManager:
         free = set(f.free_pages)
         return [pid for pid in range(1, f.page_count) if pid not in free]
 
-    # ------------------------------------------------------------------
     # Pages
-    # ------------------------------------------------------------------
 
     def read_page(self, file_id: int, page_id: int) -> bytearray:
         f = self._file(file_id)
@@ -241,9 +193,7 @@ class DiskManager:
         f.free_pages.append(page_id)
         self._write_header(f)
 
-    # ------------------------------------------------------------------
     # Housekeeping
-    # ------------------------------------------------------------------
 
     def sync(self) -> None:
         """Force everything written so far onto the physical disk."""
@@ -270,9 +220,7 @@ class DiskManager:
     def __exit__(self, *exc):
         self.close()
 
-    # ------------------------------------------------------------------
     # Internals
-    # ------------------------------------------------------------------
 
     def _file(self, file_id: int) -> _OpenFile:
         try:
