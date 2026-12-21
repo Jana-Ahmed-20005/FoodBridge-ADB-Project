@@ -1,21 +1,4 @@
 ﻿"""Synthetic FoodBridge data generator (fixed seed).  Owner: P4
-
-Schema (13 tables):
-  regions, warehouses, donors, charities, food_categories,
-  donations          (immutable: original_kg only)
-  inventory          (current available_kg per donation per warehouse; single source of truth)
-  allocations, transfers, shipments, charity_needs,
-  temperature_readings (write-heavy), inventory_events (write-heavy, append-only)
-
-Consistency rules respected:
-- sum(inventory.available_kg for a donation) + active_allocated + discarded == donations.original_kg
-- every inventory change has a matching inventory_events row
-- every transfer moves kg between two inventory rows of the same donation
-- temperature_readings.inventory_id references a valid inventory row; breaches quarantine batches
-
-Usage:
-  python -m data_gen.foodbridge_gen --regions 10 --warehouses 10 --donors 200 --charities 100 \
-      --donations 100000 --readings 1000000 --seed 42 --out data/
 """
 from __future__ import annotations
 

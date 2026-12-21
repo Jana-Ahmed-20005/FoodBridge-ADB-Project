@@ -1,30 +1,4 @@
 """B+ Tree whose nodes are pages in the buffer pool.  Owner: P1
-
-Every node is one page of the index file ``<name>.idx`` fetched through the
-buffer pool (page 1 = meta page, the rest = nodes).
-
-Node layout (one record in slot 0 of a slotted page):
-
-    leaf      : n(H) next_leaf(I)  | n x [key  rid(I,H)]
-    internal  : n(H) child0(I)     | n x [key  rid(I,H)  child(I)]
-
-Internal keys are composite entries (key, RID) and ``keys[i]`` is the smallest
-entry of ``children[i + 1]``; descent uses ``bisect_right``.
-
-Duplicates: every entry is the composite (key, RID), so entries are unique and
-thousands of donations with the same category_id are no problem.
-
-Order: derived from the page size. A node splits when its serialized size would
-exceed one page (MAX_NODE_BYTES); for INT keys that is ~290 entries per leaf.
-
-Delete: removes the entry from its leaf, no merge/redistribute (documented
-limitation, same as many production systems). Empty leaves stay in the chain.
-
-Meta page: root_page_id (changes after a root split), key type description.
-
-Key types: "INT", "FLOAT", "BOOL", "VARCHAR" (or ColumnType values). A composite
-index is declared with a list/tuple ("INT", "VARCHAR") or "INT,VARCHAR" and its
-keys are tuples. VARCHAR keys are limited to MAX_KEY_BYTES bytes (UTF-8).
 """
 import bisect
 import math
@@ -103,9 +77,7 @@ class BPlusTree:
         else:
             self._load()
 
-    # ------------------------------------------------------------------
     # Public API
-    # ------------------------------------------------------------------
 
     def insert(self, key, rid) -> bool:
         """Insert (key, rid). Returns False if that exact pair already exists."""
@@ -189,10 +161,7 @@ class BPlusTree:
         return True
 
     def bulk_load(self, items, fill: float = 0.9) -> None:
-        """Build the tree bottom-up from (key, rid) pairs sorted and unique.
 
-        Only allowed on an empty tree. Much faster than repeated insert().
-        """
         root = self._read(self.root_page_id)
         if not root.leaf or root.keys:
             raise ValueError("bulk_load requires an empty tree")
@@ -249,7 +218,7 @@ class BPlusTree:
     def flush(self) -> None:
         self.bp.flush_all()
 
-    # ---- stats ----
+    #  stats
 
     def height(self) -> int:
         h, node = 1, self._read(self.root_page_id)
@@ -270,9 +239,7 @@ class BPlusTree:
         """Pages used by the index file (meta page included)."""
         return self.bp.disk.num_pages(self.file_id) - 1
 
-    # ------------------------------------------------------------------
     # Navigation
-    # ------------------------------------------------------------------
 
     def _find_leaf(self, entry):
         pid = self.root_page_id
@@ -291,7 +258,6 @@ class BPlusTree:
         return pid
 
     def _iter_from(self, entry):
-        """Yield entries >= `entry` in order (None = from the start), via the leaf chain."""
         if entry is None:
             node = self._read(self._leftmost_leaf_pid())
             i = 0
@@ -308,9 +274,7 @@ class BPlusTree:
             node = self._read(node.next)
             i = 0
 
-    # ------------------------------------------------------------------
     # Splits
-    # ------------------------------------------------------------------
 
     def _balanced_cut(self, sizes) -> int:
         """Index where the cumulative size first reaches half the total."""
@@ -346,9 +310,7 @@ class BPlusTree:
         self._put(pid, self._serialize(node))
         return sep, right_pid
 
-    # ------------------------------------------------------------------
     # Page I/O (always fetch -> use -> unpin, so no page stays pinned)
-    # ------------------------------------------------------------------
 
     def _read(self, pid) -> _Node:
         page = self.bp.fetch_page(self.file_id, pid)
@@ -383,9 +345,7 @@ class BPlusTree:
             self.bp.unpin_page(self.file_id, pid, True)
         return pid
 
-    # ------------------------------------------------------------------
     # Meta page
-    # ------------------------------------------------------------------
 
     def _create(self) -> None:
         page = self.bp.new_page(self.file_id)
@@ -426,9 +386,7 @@ class BPlusTree:
                 f"{self.name}.idx was built with key type {stored}, not {self.key_type}")
         self.root_page_id = root
 
-    # ------------------------------------------------------------------
     # Keys and (de)serialization
-    # ------------------------------------------------------------------
 
     def _norm_one(self, t, v):
         if t == "INT":

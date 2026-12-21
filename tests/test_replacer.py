@@ -6,7 +6,6 @@ from engine.storage.replacer import (ClockReplacer, FIFOReplacer, LRUReplacer,
 
 
 def loaded(replacer, frames):
-    """Access frames in order and unpin them all."""
     for f in frames:
         replacer.record_access(f)
     for f in frames:
@@ -64,7 +63,6 @@ def test_fifo_ignores_later_accesses():
 
 
 def test_lru_and_fifo_disagree_on_a_hot_page():
-    """The scenario the M1 benchmark is about: one page used over and over."""
     lru, fifo = LRUReplacer(), FIFOReplacer()
     for r in (lru, fifo):
         loaded(r, [0, 1, 2])

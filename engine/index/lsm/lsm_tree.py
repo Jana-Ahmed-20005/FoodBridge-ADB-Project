@@ -2,32 +2,6 @@
 
 Owner: P2
 
-Why it exists in FoodBridge: temperature_readings gets a reading from every
-sensor every minute, and inventory_events is an append-only log. A B+ Tree
-would update pages in place for every single insert. The LSM tree instead:
-
-  1. puts every write into the MemTable (memory only, very fast),
-  2. when the MemTable is full, writes it out as one sorted SSTable (one
-     sequential file write instead of thousands of random page updates),
-  3. when level 0 has too many SSTables, merges them into level 1
-     (compaction), dropping overwritten values and deleted keys.
-
-Levels used here:
-    level 0: SSTables straight from flushes. Their key ranges overlap, so a
-             lookup has to check them newest -> oldest.
-    level 1: one SSTable, the result of the last compaction.
-Real systems have more levels; two are enough to show the idea and measure it.
-
-Reads check, in order: MemTable -> level 0 (newest first) -> level 1. The first
-place that knows the key wins, and TOMBSTONE means "deleted".
-
-On disk, everything lives in <data_dir>/<name>/:
-    MANIFEST                which SSTables belong to which level (JSON metadata)
-    L0-000001.sst, ...      the SSTables
-
-Known limitation until M4: the MemTable only lives in memory. close() flushes
-it, but a crash before that loses the most recent writes. The write-ahead log
-in M4 fixes this.
 """
 import heapq
 import json
@@ -85,9 +59,6 @@ class LSMTree:
         os.makedirs(self.dir, exist_ok=True)
         self._load_manifest()
 
-    # ------------------------------------------------------------------
-    # Writes
-    # ------------------------------------------------------------------
 
     def put(self, key, value) -> None:
         self.memtable.put(key, value)
@@ -96,16 +67,12 @@ class LSMTree:
             self.flush()
 
     def delete(self, key) -> None:
-        # Always write a tombstone, even if the key looks absent: an older
-        # SSTable might still hold it.
+
         self.memtable.delete(key)
         self.stats.deletes += 1
         if self.memtable.is_full():
             self.flush()
 
-    # ------------------------------------------------------------------
-    # Reads
-    # ------------------------------------------------------------------
 
     def get(self, key):
         """Return the current value for key, or None if missing or deleted."""
@@ -124,12 +91,7 @@ class LSMTree:
         return None
 
     def range_scan(self, lo=None, hi=None) -> Iterator:
-        """Yield (key, value) for live keys with lo <= key <= hi, in key order.
-
-        Every source (MemTable and each SSTable) is already sorted, so we do a
-        k-way merge. When several sources have the same key, the newest one
-        wins; if that newest version is a tombstone the key is skipped.
-        """
+ 
         sources = [list(self.memtable.items(lo, hi))]
         sources += [t.scan(lo, hi) for t in self._tables_newest_first()]
 
@@ -140,9 +102,6 @@ class LSMTree:
     def items(self) -> Iterator:
         return self.range_scan()
 
-    # ------------------------------------------------------------------
-    # Flush and compaction
-    # ------------------------------------------------------------------
 
     def flush(self) -> None:
         """Write the MemTable to a new level-0 SSTable."""
@@ -161,12 +120,7 @@ class LSMTree:
             self.compact()
 
     def compact(self) -> None:
-        """Merge all of level 0 and level 1 into a single new level-1 SSTable.
 
-        Level 1 is the bottom level, so nothing older exists below it. That
-        means tombstones can finally be dropped here: there is no older copy
-        left for them to hide.
-        """
         old_tables = self.levels[0] + self.levels[1]
         if not old_tables:
             return
@@ -180,8 +134,7 @@ class LSMTree:
             path = self._new_table_path(level=1)
             new_levels[1].append(SSTable.write(path, live, fp_rate=self.bloom_fp_rate))
 
-        # Switch the manifest first, delete old files after. If we crash in
-        # between, the old files are just orphans that _load_manifest cleans up.
+
         self.levels = new_levels
         self._save_manifest()
         for t in old_tables:
@@ -198,19 +151,11 @@ class LSMTree:
     def __exit__(self, *exc):
         self.close()
 
-    # ------------------------------------------------------------------
-    # Introspection
-    # ------------------------------------------------------------------
-
     def all_tables(self) -> list[SSTable]:
         return self.levels[0] + self.levels[1]
 
     def stats_dict(self) -> dict:
         return self.stats.as_dict(self)
-
-    # ------------------------------------------------------------------
-    # Internals
-    # ------------------------------------------------------------------
 
     def _new_memtable(self) -> MemTable:
         return MemTable(self._memtable_entries, self._memtable_bytes)
@@ -249,21 +194,14 @@ class LSMTree:
             ]
             listed = {name for level in manifest["levels"] for name in level}
 
-        # Anything not in the manifest is left over from a crash (a flush or a
-        # compaction that never finished) and can be deleted safely.
+
         for name in os.listdir(self.dir):
             if name.endswith((".sst", ".tmp")) and name not in listed:
                 _remove_quietly(os.path.join(self.dir, name))
 
 
 def _merge_newest_wins(sources):
-    """Merge sorted (key, value) streams; sources[0] is the newest.
 
-    Every source is already sorted, so heapq.merge gives one sorted stream.
-    Sorting on (key, source position) puts the newest version of each key
-    first; the older versions right behind it are skipped. Tombstones are
-    passed through so the caller decides what to do with them.
-    """
     def tagged(source, priority):
         for key, value in source:
             yield key, priority, value

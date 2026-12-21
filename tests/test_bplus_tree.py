@@ -1,9 +1,4 @@
 """Tests for bplus_tree (M2). Owner: P1
-
-Most tests run on SimpleBufferPool (a tiny LRU pool defined below) so the tree
-can be verified independently of P2's BufferPool; the `real` variant of the
-`make_tree` fixture runs the same tests on the project's BufferPool and is
-skipped automatically until that class is implemented.
 """
 import bisect
 import math
@@ -23,7 +18,6 @@ N_OPS = int(os.environ.get("BPTREE_RANDOM_OPS", "100000"))
 
 
 class SimpleBufferPool:
-    """Minimal LRU buffer pool with the same API as engine.storage.BufferPool."""
 
     def __init__(self, disk, num_frames=8):
         self.disk = disk
@@ -79,7 +73,6 @@ class SimpleBufferPool:
 
 @pytest.fixture(params=["simple", "real"])
 def make_tree(request, tmp_path):
-    """Returns make(name, key_type, frames) -> tree. Also tracks pools for restarts."""
     state = {"disks": []}
 
     def new_pool(frames):

@@ -1,28 +1,4 @@
-"""Buffer pool: a fixed number of in-memory frames that cache disk pages.
-
-Owner: P2
-
-How to use it (the rule every caller must follow):
-
-    page = bp.fetch_page(file_id, page_id)     # pins the page
-    ... read or modify page ...
-    bp.unpin_page(file_id, page_id, is_dirty=True_if_modified)
-
-or, which is harder to get wrong:
-
-    with bp.page(file_id, page_id, write=True) as page:
-        page.insert_record(...)
-
-While a page is pinned it can never be evicted, so the Page object you hold
-stays valid. Forgetting to unpin is the classic bug: the pool slowly fills
-with pinned pages until fetch_page raises BufferPoolFullError.
-
-fetch_page flow:
- 1. Page already in a frame  -> hit: pin it, tell the replacer it was used.
- 2. Not there                -> miss: take a free frame, or ask the replacer
-                                for a victim.
- 3. Victim is dirty          -> write it back to disk first.
- 4. Read the requested page into the frame and pin it.
+"""Buffer pool: a fixed number of in-memory frames that cache disk pages. Owner: P2
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -74,9 +50,7 @@ class BufferPool:
         self.replacer = make_replacer(policy)
         self.stats = BufferStats()
 
-    # ------------------------------------------------------------------
     # Main API
-    # ------------------------------------------------------------------
 
     def fetch_page(self, file_id: int, page_id: int) -> Page:
         key = (file_id, page_id)
@@ -175,9 +149,7 @@ class BufferPool:
         finally:
             self.unpin_page(file_id, page_id, is_dirty=write)
 
-    # ------------------------------------------------------------------
     # Introspection (tests and benchmarks)
-    # ------------------------------------------------------------------
 
     def pin_count(self, file_id: int, page_id: int) -> int:
         frame_id = self.page_table.get((file_id, page_id))
@@ -189,9 +161,7 @@ class BufferPool:
     def reset_stats(self) -> None:
         self.stats = BufferStats()
 
-    # ------------------------------------------------------------------
     # Internals
-    # ------------------------------------------------------------------
 
     def _pin(self, frame_id: int) -> None:
         self.frames[frame_id].pin_count += 1

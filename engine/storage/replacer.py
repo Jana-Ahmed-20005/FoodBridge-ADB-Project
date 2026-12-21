@@ -1,18 +1,4 @@
-"""Replacement policies for the buffer pool.
-
-Owner: P2
-
-A replacer only answers one question: "the pool is full, which frame should I
-throw out?" It never touches pages or the disk. The buffer pool tells it:
-
-    record_access(frame)          the frame was just used
-    set_evictable(frame, bool)    False while the page is pinned, True after
-    evict()                       pick a victim (or None if everything is pinned)
-    remove(frame)                 forget the frame completely (page was deleted)
-
-A frame the replacer has never heard of is not a candidate. A frame that was
-just accessed starts as NOT evictable, because the buffer pool pins a page in
-the same moment it uses it.
+"""Replacement policies for the buffer pool. Owner: P2
 """
 from abc import ABC, abstractmethod
 from collections import OrderedDict

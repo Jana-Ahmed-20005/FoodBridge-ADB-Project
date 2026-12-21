@@ -1,27 +1,6 @@
 """SSTable: an immutable, sorted file of key/value entries.
 
 Owner: P2
-
-Once written, an SSTable is never modified. Updates and deletes go into newer
-SSTables, and compaction later merges old ones away. Never modifying files is
-what makes the LSM write path simple and crash-friendly.
-
-File layout
------------
-    | data blocks | sparse index | bloom filter | footer (40 bytes) |
-
-Data block: entries packed back to back until the block reaches ~4 KB.
-    entry = key_len (u32) | key | flag (u8: 0 = value, 1 = tombstone)
-            | value_len (u32) | value
-
-Sparse index: one entry per block, not per key.
-    count (u32), then for each block: key_len (u32) | first key | offset (u64) | size (u32)
-A lookup binary-searches this small index (kept in memory) and then reads
-exactly one block from disk.
-
-Bloom filter: lets get() skip the file without reading any block.
-
-Footer: magic | index offset/size | bloom offset/size | entry count
 """
 import bisect
 import os
@@ -43,7 +22,6 @@ _FLAG_TOMBSTONE = 1
 
 class SSTable:
     def __init__(self, path: str):
-        """Open an existing SSTable: load its footer, index and bloom filter."""
         self.path = path
         self.block_reads = 0       # how many data blocks we read from disk
         self.bloom_negatives = 0   # how many lookups the bloom filter saved
@@ -72,19 +50,11 @@ class SSTable:
         self.block_sizes: list[int] = []
         self._parse_index(index_raw)
 
-    # ------------------------------------------------------------------
-    # Writing
-    # ------------------------------------------------------------------
 
     @classmethod
     def write(cls, path: str, sorted_items, expected_count: int | None = None,
               fp_rate: float = 0.01) -> "SSTable":
-        """Write (key, value) pairs, already sorted by key, to a new SSTable.
-
-        value may be TOMBSTONE. The file is written under a temporary name and
-        renamed at the end, so a crash never leaves a half-written SSTable that
-        looks valid.
-        """
+        
         items = sorted_items if isinstance(sorted_items, list) else list(sorted_items)
         bloom = BloomFilter.for_capacity(expected_count or len(items), fp_rate)
 
@@ -145,9 +115,6 @@ class SSTable:
         os.replace(tmp_path, path)
         return cls(path)
 
-    # ------------------------------------------------------------------
-    # Reading
-    # ------------------------------------------------------------------
 
     def get(self, key):
         """Return the value, TOMBSTONE, or None if the key isn't in this file."""
@@ -171,7 +138,6 @@ class SSTable:
         return None
 
     def scan(self, lo=None, hi=None) -> Iterator:
-        """Yield (key, value) with lo <= key <= hi, in order. Tombstones included."""
         if not self.first_keys:
             return
 
@@ -192,9 +158,6 @@ class SSTable:
     def min_key(self):
         return self.first_keys[0] if self.first_keys else None
 
-    # ------------------------------------------------------------------
-    # Internals
-    # ------------------------------------------------------------------
 
     def _parse_index(self, raw: bytes) -> None:
         (count,) = struct.unpack_from("<I", raw, 0)
