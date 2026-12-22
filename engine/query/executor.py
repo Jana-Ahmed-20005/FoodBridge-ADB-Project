@@ -1,6 +1,7 @@
-﻿"""Query executor and database session coordinator (M2).  Owner: P4
+﻿"""Query executor and database session coordinator (M2/M3).  Owner: P4
 
-Connects Catalog, Table (HeapFile / ColumnStore), BPlusTree, LSMTree, and IndexManager.
+Connects Catalog, Table (HeapFile / ColumnStore), BPlusTree, LSMTree,
+IndexManager, and the M3 CostBasedOptimizer / plan visualizer.
 """
 from __future__ import annotations
 
@@ -17,10 +18,13 @@ from engine.index.lsm.lsm_tree import LSMTree
 from engine.storage.buffer_pool import BufferPool
 from engine.storage.codec import AESGCMCodec, NoOpCodec
 from engine.storage.disk_manager import DiskManager
-from engine.storage.record import ColumnType, Schema
 from engine.storage.heap_file import RID
+from engine.storage.record import ColumnType, Schema
 from engine.table import Table
+from .optimizer import CostBasedOptimizer
 from .parser import CreateIndexStmt, InsertStmt, Predicate, SelectStmt, parse_sql
+from .plan import IndexScanNode
+from .visualizer import format_plan
 
 
 MAX_SLOT = 0xFFFF
@@ -36,7 +40,7 @@ class ExecutionResult:
 
 
 class DatabaseEngine:
-    """Integrated FoodBridge DBMS session for M1/M2."""
+    """Integrated FoodBridge DBMS session for M1/M2/M3."""
 
     def __init__(
         self,
@@ -54,6 +58,7 @@ class DatabaseEngine:
         self.bp = BufferPool(self.disk, num_frames=buffer_frames, policy=policy)
         self.catalog = Catalog(data_dir)
         self.index_manager = IndexManager()
+        self.optimizer = CostBasedOptimizer()
 
         self.tables: dict[str, Table] = {}
         self.indexes: dict[str, dict[str, Any]] = {}
@@ -82,7 +87,8 @@ class DatabaseEngine:
             }
 
     def _instantiate_index(self, name: str, schema: Schema, columns: list[str], kind: str):
-        col_map = {col.name: col.type for col in schema.columns}; col_types = [col_map[c] for c in columns]
+        col_map = {col.name: col.type for col in schema.columns}
+        col_types = [col_map[c] for c in columns]
         if kind == "bplus":
             kt = col_types[0] if len(col_types) == 1 else col_types
             return BPlusTree(name, self.bp, key_type=kt)
@@ -171,6 +177,7 @@ class DatabaseEngine:
         tbl = self.tables[table_name]
         rid = tbl.insert(record)
         self.index_manager.record(table_name, "write")
+        self.optimizer.invalidate_stats(table_name)
         for meta in self.indexes.values():
             if meta["table"] == table_name:
                 self._index_insert(meta, record, rid)
@@ -263,16 +270,17 @@ class DatabaseEngine:
         has_range = any(p.op in ("BETWEEN", "<", "<=", ">", ">=") for p in stmt.predicates)
         self.index_manager.record(stmt.table, "range" if has_range else "read")
 
-        chosen_meta, plan_desc, candidate_rids = self._choose_access_path(tbl, stmt.predicates)
-        proj_str = "*" if stmt.columns is None else ", ".join(stmt.columns)
+        opt_res = self.optimizer.optimize_select(stmt, tbl, self.indexes)
 
         if stmt.explain:
-            return ExecutionResult(rows=[], plan=f"{plan_desc} -> Project({proj_str})")
+            return ExecutionResult(rows=[], plan=format_plan(opt_res.plan))
+
+        candidate_rids = self._fetch_index_rids(opt_res.scan_plan, opt_res.index_meta)
 
         matched_rows: list[dict[str, Any]] = []
         if candidate_rids is not None:
             for rid in candidate_rids:
-                if isinstance(rid, tuple) and not hasattr(rid, 'page_id'):
+                if isinstance(rid, tuple) and not hasattr(rid, "page_id"):
                     rid = RID(rid[0], rid[1])
                 row = tbl.get(rid)
                 if self._matches_all(row, stmt.predicates):
@@ -282,114 +290,41 @@ class DatabaseEngine:
                 if self._matches_all(row, stmt.predicates):
                     matched_rows.append(self._project(row, stmt.columns))
 
-        full_plan = f"{plan_desc} -> Project({proj_str})"
-        return ExecutionResult(rows=matched_rows, plan=full_plan, rows_affected=len(matched_rows))
-
-    def _choose_access_path(self, tbl: Table, predicates: list[Predicate]):
-        """Pick an index matching leading equality/range predicates, else SeqScan."""
-        if not predicates:
-            return None, f"SeqScan(table={tbl.name})", None
-
-        eq_preds = {p.column: p for p in predicates if p.op == "="}
-        range_preds = {p.column: p for p in predicates if p.op in ("BETWEEN", "<", "<=", ">", ">=")}
-
-        best_score = 0
-        best_choice = None
-
-        for meta in self.indexes.values():
-            if meta["table"] != tbl.name:
-                continue
-            cols = meta["columns"]
-
-            if all(c in eq_preds for c in cols):
-                score = 100 + len(cols)
-                if score > best_score:
-                    best_score = score
-                    best_choice = ("full_eq", meta)
-                continue
-
-            prefix_eq = []
-            for c in cols:
-                if c in eq_preds:
-                    prefix_eq.append(c)
-                else:
-                    break
-
-            if prefix_eq:
-                next_idx = len(prefix_eq)
-                if next_idx < len(cols) and cols[next_idx] in range_preds and meta["kind"] == "bplus":
-                    score = 80 + len(prefix_eq)
-                    if score > best_score:
-                        best_score = score
-                        best_choice = ("prefix_eq_range", meta, prefix_eq, cols[next_idx])
-                elif meta["kind"] == "bplus":
-                    score = 60 + len(prefix_eq)
-                    if score > best_score:
-                        best_score = score
-                        best_choice = ("prefix_eq", meta, prefix_eq)
-            elif cols[0] in range_preds:
-                score = 50
-                if score > best_score:
-                    best_score = score
-                    best_choice = ("range_0", meta)
-
-        if best_choice is None:
-            return None, f"SeqScan(table={tbl.name})", None
-
-        mode = best_choice[0]
-        meta = best_choice[1]
-        kind = meta["kind"]
-        idx = meta["index"]
-        cols = meta["columns"]
-
-        if mode == "full_eq":
-            key = eq_preds[cols[0]].value if len(cols) == 1 else tuple(eq_preds[c].value for c in cols)
-            if kind == "bplus":
-                rids = idx.search(key)
-            else:
-                rids = [rid for _k, rid in idx.range_scan((key, 0, 0), (key, MAX_PAGE, MAX_SLOT))]
-            plan = f"IndexScan(index={meta['name']}, kind={kind}, table={tbl.name}, key={key!r})"
-            return meta, plan, rids
-
-        if mode == "prefix_eq":
-            prefix_cols = best_choice[2]
-            prefix = tuple(eq_preds[c].value for c in prefix_cols)
-            rids = idx.search(prefix)
-            plan = f"IndexPrefixScan(index={meta['name']}, kind={kind}, table={tbl.name}, prefix={prefix!r})"
-            return meta, plan, rids
-
-        if mode == "prefix_eq_range":
-            prefix_cols = best_choice[2]
-            rcol = best_choice[3]
-            rp = range_preds[rcol]
-            prefix = tuple(eq_preds[c].value for c in prefix_cols)
-            lo_val, hi_val = self._range_bounds(rp)
-            lo_key = (*prefix, lo_val) if lo_val is not None else prefix
-            hi_key = (*prefix, hi_val) if hi_val is not None else prefix
-            rids = list(idx.range_search(lo_key, hi_key))
-            plan = f"IndexRangeScan(index={meta['name']}, kind={kind}, table={tbl.name}, lo={lo_key!r}, hi={hi_key!r})"
-            return meta, plan, rids
-
-        rp = range_preds[cols[0]]
-        lo_val, hi_val = self._range_bounds(rp)
-        if kind == "bplus":
-            rids = list(idx.range_search(lo_val, hi_val))
-        else:
-            lo_k = (lo_val, 0, 0) if lo_val is not None else None
-            hi_k = (hi_val, MAX_PAGE, MAX_SLOT) if hi_val is not None else None
-            rids = [rid for _k, rid in idx.range_scan(lo_k, hi_k)]
-        plan = f"IndexRangeScan(index={meta['name']}, kind={kind}, table={tbl.name}, bounds=({lo_val!r}, {hi_val!r}))"
-        return meta, plan, rids
+        return ExecutionResult(
+            rows=matched_rows,
+            plan=opt_res.plan.to_inline_str(),
+            rows_affected=len(matched_rows),
+        )
 
     @staticmethod
-    def _range_bounds(pred: Predicate):
-        if pred.op == "BETWEEN":
-            return pred.value[0], pred.value[1]
-        if pred.op in (">", ">="):
-            return pred.value, None
-        if pred.op in ("<", "<="):
-            return None, pred.value
-        return None, None
+    def _fetch_index_rids(scan_plan, index_meta: dict[str, Any] | None):
+        """Execute an IndexScanNode against its backing BPlusTree or LSMTree."""
+        if not isinstance(scan_plan, IndexScanNode) or index_meta is None:
+            return None
+
+        idx = index_meta["index"]
+        kind = scan_plan.index_kind
+        mode = scan_plan.scan_mode
+
+        if mode == "full_eq":
+            key = scan_plan.lookup_key
+            if kind == "bplus":
+                return idx.search(key)
+            return [rid for _k, rid in idx.range_scan((key, 0, 0), (key, MAX_PAGE, MAX_SLOT))]
+
+        if mode == "prefix_eq":
+            return idx.search(scan_plan.lookup_key)
+
+        if mode == "prefix_eq_range":
+            return list(idx.range_search(scan_plan.lo_bound, scan_plan.hi_bound))
+
+        # range_0
+        lo_val, hi_val = scan_plan.lo_bound, scan_plan.hi_bound
+        if kind == "bplus":
+            return list(idx.range_search(lo_val, hi_val))
+        lo_k = (lo_val, 0, 0) if lo_val is not None else None
+        hi_k = (hi_val, MAX_PAGE, MAX_SLOT) if hi_val is not None else None
+        return [rid for _k, rid in idx.range_scan(lo_k, hi_k)]
 
     @staticmethod
     def _matches_all(row: dict[str, Any], predicates: list[Predicate]) -> bool:
@@ -431,4 +366,3 @@ class DatabaseEngine:
 
     def __exit__(self, *exc):
         self.close()
-
