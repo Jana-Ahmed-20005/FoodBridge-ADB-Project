@@ -6,6 +6,8 @@ from threading import RLock
 from typing import Any, Protocol
 
 from engine.transactions.mvcc import MVCCStore
+from engine.recovery.log_record import LogRecord, LogType
+from engine.storage.page import Page
 from engine.transactions.lock_manager import LockMode, LockTimeoutError
 from engine.transactions.deadlock import DeadlockError
 
@@ -31,6 +33,7 @@ class Transaction:
     snapshot_ts: int
     status: TransactionStatus = TransactionStatus.ACTIVE
     writes: dict[tuple[str, Any], tuple[Any, bool]] = field(default_factory=dict)
+    physical_updates: list[tuple[int, int, bytes, bytes, int]] = field(default_factory=list)
 
     def _check_active(self):
         if self.status is not TransactionStatus.ACTIVE:
@@ -109,6 +112,24 @@ class TransactionManager:
     def abort(self, tx: Transaction) -> int:
         with self._lock:
             self._require_active(tx)
+            # Compensate physical page updates in reverse order before ABORT.
+            for file_id, page_id, before, after, update_lsn in reversed(tx.physical_updates):
+                records = self.wal.read_all()
+                original = next((r for r in records if r.lsn == update_lsn), None)
+                if original is None:
+                    raise TransactionError(f"missing UPDATE record at LSN {update_lsn}")
+                clr = LogRecord(0, LogType.CLR, tx.txid, file_id, page_id,
+                                undo_next_lsn=original.prev_lsn,
+                                before_image=after, after_image=before)
+                clr_lsn = self.wal.append(clr, force=True)
+                # PhysicalPageUpdate keeps the page pinned only during each operation.
+                page = self._physical_buffer_pool.fetch_page(file_id, page_id)
+                try:
+                    page.data[:] = before
+                    page.set_page_lsn(clr_lsn)
+                finally:
+                    self._physical_buffer_pool.unpin_page(file_id, page_id, True)
+            tx.physical_updates.clear()
             abort_lsn = self.wal.abort(tx.txid)
             tx.writes.clear()
             tx.status = TransactionStatus.ABORTED
@@ -116,30 +137,16 @@ class TransactionManager:
             self._release_locks(tx.txid)
             return abort_lsn
 
-    def acquire_lock(
-        self,
-        tx: Transaction,
-        resource: Any,
-        mode: LockMode | str = LockMode.EXCLUSIVE,
-        *,
-        timeout: float | None = None,
-    ):
-        """Acquire an S/X lock from P2 and retain it until commit/abort.
-
-        A deadlock victim or lock-timeout transaction is aborted immediately so
-        its previously held locks are not leaked.
-        """
+    def acquire_lock(self, tx: Transaction, resource: Any,
+                     mode: LockMode | str = LockMode.EXCLUSIVE, *, timeout: float | None = None):
+        """Acquire an S/X lock and abort deadlock victims/timeouts safely."""
         self._require_active(tx)
         if self.lock_manager is None:
             raise TransactionError("no lock manager is configured")
         try:
-            normalized_mode = mode if isinstance(mode, LockMode) else LockMode(mode)
-            return self.lock_manager.acquire(
-                tx.txid, resource, normalized_mode, timeout=timeout
-            )
+            normalized = mode if isinstance(mode, LockMode) else LockMode(mode)
+            return self.lock_manager.acquire(tx.txid, resource, normalized, timeout=timeout)
         except (DeadlockError, LockTimeoutError):
-            # P2 marks a deadlock victim's waiting request as aborted. P3 must
-            # finish that transaction and release any locks it already holds.
             self.abort(tx)
             raise
 
@@ -152,6 +159,43 @@ class TransactionManager:
         """WAL-safe page update: force UPDATE before invoking write_page."""
         self._require_active(tx)
         return self.wal.apply_update(tx.txid, file_id, page_id, before_image, after_image, write_page)
+
+    def apply_buffered_page_update(self, tx: Transaction, buffer_pool, file_id: int, page_id: int, mutate_page):
+        """Apply one full-page update with WAL-before-data ordering.
+
+        The P2 BufferPool is consumed through its existing public pin/unpin API;
+        an exclusive transaction lock serializes writers to this page. The
+        frame remains pinned from before-image capture through installation.
+        """
+        self._require_active(tx)
+        self._physical_buffer_pool = buffer_pool
+        if self.lock_manager is not None:
+            self.acquire_lock(tx, ("page", int(file_id), int(page_id)), "X")
+        page = buffer_pool.fetch_page(file_id, page_id)
+        frame_id = buffer_pool.page_table[(file_id, page_id)]
+        frame = buffer_pool.frames[frame_id]
+        was_dirty = frame.is_dirty
+        before = bytes(page.data)
+        try:
+            # Mutate a private page image. Never expose an unlogged intermediate
+            # image in the shared BufferPool frame (flushes may run concurrently).
+            candidate = Page(page_id, data=bytearray(before))
+            mutate_page(candidate)
+            candidate.compute_checksum()
+            after = bytes(candidate.data)
+
+            def install(fid, pid, image, lsn):
+                page.data[:] = image
+                page.set_page_lsn(lsn)
+                page.compute_checksum()
+
+            lsn = self.wal.apply_update(tx.txid, file_id, page_id, before, after, install)
+            buffer_pool.unpin_page(file_id, page_id, True)
+            tx.physical_updates.append((file_id, page_id, before, after, lsn))
+            return lsn
+        except Exception:
+            buffer_pool.unpin_page(file_id, page_id, was_dirty)
+            raise
 
     def _require_active(self, tx):
         if not isinstance(tx, Transaction) or self.active.get(tx.txid) is not tx or tx.status is not TransactionStatus.ACTIVE:

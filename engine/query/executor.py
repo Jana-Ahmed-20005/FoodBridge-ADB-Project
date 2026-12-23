@@ -22,11 +22,12 @@ from engine.storage.heap_file import RID
 from engine.storage.record import ColumnType, Schema
 from engine.table import Table
 from engine.recovery.wal import WAL
-from engine.transactions.manager import TransactionManager
+from engine.recovery.aries import AriesRecovery, BufferPoolPageIO
 from engine.transactions.lock_manager import LockManager
+from engine.integration.physical_transactions import PhysicalTransactions
+from engine.transactions.manager import TransactionManager
 from .joins import join_tables
-from engine.integration.vectorized_select import VectorizedSelectAdapter
-from .optimizer import CostBasedOptimizer, predicates_to_filters
+from .optimizer import CostBasedOptimizer
 from .parser import CreateIndexStmt, InsertStmt, Predicate, SelectStmt, parse_sql
 from .plan import IndexScanNode
 from .visualizer import format_plan
@@ -63,19 +64,25 @@ class DatabaseEngine:
         self.bp = BufferPool(self.disk, num_frames=buffer_frames, policy=policy)
         self.catalog = Catalog(data_dir)
         self.index_manager = IndexManager()
-        self.vectorized_adapter = VectorizedSelectAdapter()
-        self.optimizer = CostBasedOptimizer(vectorized_adapter=self.vectorized_adapter)
+        self.optimizer = CostBasedOptimizer()
 
         # P3 M4 lifecycle foundation. Physical page writes are not yet routed
         # through WAL; use Transaction.apply_page_update for WAL-safe page IO.
         self.wal = WAL(os.path.join(data_dir, "foodbridge.wal"))
-        # P2 provides the lock manager; P3 wires it into transaction lifecycle.
         self.lock_manager = LockManager()
         self.transactions = TransactionManager(self.wal, lock_manager=self.lock_manager)
+        self.physical_transactions = PhysicalTransactions(self.transactions, self.bp)
 
         self.tables: dict[str, Table] = {}
         self.indexes: dict[str, dict[str, Any]] = {}
+        # Opening catalog tables registers their stable file-id order with the
+        # DiskManager. Recovery still completes before __init__ returns and
+        # before callers can execute normal database operations.
         self._open_existing()
+        page_io = BufferPoolPageIO(self.bp)
+        self.recovery_report = AriesRecovery(self.wal).recover(
+            page_io.fetch_page, page_io.write_page
+        )
 
     def _open_existing(self) -> None:
         for tname in list(self.catalog.tables.keys()):
@@ -314,8 +321,6 @@ class DatabaseEngine:
                 row = tbl.get(rid)
                 if self._matches_all(row, stmt.predicates):
                     matched_rows.append(self._project(row, stmt.columns))
-        elif opt_res.use_vectorized and (filters := predicates_to_filters(stmt.predicates)) is not None and self.vectorized_adapter.can_execute(tbl, filters, stmt.columns):
-            matched_rows = self.vectorized_adapter.execute(tbl, filters, stmt.columns)
         else:
             for item in tbl.scan():
                 row = item[1] if isinstance(item, tuple) and len(item) == 2 else item

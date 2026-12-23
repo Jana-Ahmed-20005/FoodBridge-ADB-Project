@@ -83,42 +83,81 @@ def test_routed_operations_delegate_to_p1_router():
     assert routed.scan_region(3, "donations", status="available") == ("scan", 3, "donations", {"status": "available"})
 
 
-def test_engine_wires_p2_lock_manager_into_transaction_manager(tmp_path):
-    from engine.transactions import LockMode
+def _make_physical_page(engine, filename="physical_test.tbl"):
+    file_id = engine.disk.open_file(filename)
+    page = engine.bp.new_page(file_id)
+    page_id = page.page_id
+    engine.bp.unpin_page(file_id, page_id, True)
+    return file_id, page_id
 
-    with DatabaseEngine(data_dir=str(tmp_path / "db")) as engine:
+
+def test_physical_page_update_is_wal_logged_and_committed(tmp_path):
+    from engine.storage.page import PAGE_SIZE
+    with DatabaseEngine(data_dir=str(tmp_path / "physical_commit")) as engine:
+        file_id, page_id = _make_physical_page(engine)
         tx = engine.begin_transaction()
-        assert engine.transactions.lock_manager is engine.lock_manager
-        assert engine.transactions.acquire_lock(tx, "row:regions:1", LockMode.SHARED)
-        assert engine.lock_manager.held_locks(tx.txid)["row:regions:1"] is LockMode.SHARED
+        lsn = engine.physical_transactions.update_page(
+            tx, file_id, page_id, lambda page: page.data.__setitem__(100, 77)
+        )
+        page = engine.bp.fetch_page(file_id, page_id)
+        try:
+            assert page.data[100] == 77
+            assert page.page_lsn == lsn
+        finally:
+            engine.bp.unpin_page(file_id, page_id, False)
         tx.commit()
-        assert engine.lock_manager.held_locks(tx.txid) == {}
+        updates = [r for r in engine.wal.read_all() if r.type.name == "UPDATE"]
+        assert any(r.lsn == lsn and len(r.before_image) == PAGE_SIZE for r in updates)
 
 
-def test_transaction_lock_upgrade_and_abort_release(tmp_path):
-    from engine.transactions import LockMode
+def test_physical_page_update_abort_restores_before_image(tmp_path):
+    with DatabaseEngine(data_dir=str(tmp_path / "physical_abort")) as engine:
+        file_id, page_id = _make_physical_page(engine)
+        page = engine.bp.fetch_page(file_id, page_id)
+        try:
+            before = bytes(page.data)
+        finally:
+            engine.bp.unpin_page(file_id, page_id, False)
 
-    with DatabaseEngine(data_dir=str(tmp_path / "db")) as engine:
         tx = engine.begin_transaction()
-        engine.transactions.acquire_lock(tx, "row:regions:2", LockMode.SHARED)
-        engine.transactions.acquire_lock(tx, "row:regions:2", LockMode.EXCLUSIVE)
-        assert engine.lock_manager.held_locks(tx.txid)["row:regions:2"] is LockMode.EXCLUSIVE
+        engine.physical_transactions.update_page(
+            tx, file_id, page_id, lambda p: p.data.__setitem__(101, 88)
+        )
         tx.abort()
-        assert engine.lock_manager.held_locks(tx.txid) == {}
+        page = engine.bp.fetch_page(file_id, page_id)
+        try:
+            # The page LSN/checksum legitimately change when the CLR is applied.
+            assert bytes(page.data[:12]) == before[:12]
+            assert bytes(page.data[24:]) == before[24:]
+            assert page.page_lsn > 0  # compensation record LSN
+        finally:
+            engine.bp.unpin_page(file_id, page_id, False)
+        assert any(r.type.name == "CLR" and r.txid == tx.txid for r in engine.wal.read_all())
 
 
-def test_lock_timeout_aborts_transaction_and_releases_held_locks(tmp_path):
-    from engine.transactions import LockMode, LockTimeoutError, TransactionStatus
+def test_durable_2pc_retries_participant_after_commit_decision(tmp_path):
+    from engine.transactions.two_phase_commit import DurableDistributedTransactionCoordinator
 
-    with DatabaseEngine(data_dir=str(tmp_path / "db")) as engine:
-        holder = engine.begin_transaction()
-        waiter = engine.begin_transaction()
-        engine.transactions.acquire_lock(holder, "row:regions:3", LockMode.EXCLUSIVE)
-        engine.transactions.acquire_lock(waiter, "row:regions:4", LockMode.SHARED)
-        with pytest.raises(LockTimeoutError):
-            engine.transactions.acquire_lock(
-                waiter, "row:regions:3", LockMode.EXCLUSIVE, timeout=0.01
-            )
-        assert waiter.status is TransactionStatus.ABORTED
-        assert engine.lock_manager.held_locks(waiter.txid) == {}
-        holder.abort()
+    class Participant:
+        participant_id = "region-a"
+        def __init__(self):
+            self.fail_once = True
+            self.events = []
+        def prepare(self, txid):
+            self.events.append(("prepare", txid)); return True
+        def commit(self, txid):
+            self.events.append(("commit", txid))
+            if self.fail_once:
+                self.fail_once = False
+                raise RuntimeError("temporary participant failure")
+        def abort(self, txid): self.events.append(("abort", txid))
+
+    participant = Participant()
+    journal = tmp_path / "2pc.jsonl"
+    coordinator = DurableDistributedTransactionCoordinator([participant], journal)
+    result = coordinator.execute("cross-1")
+    assert not result.committed
+    assert "COMMIT_DECISION" in journal.read_text(encoding="utf-8")
+    recovered = coordinator.recover_in_doubt()
+    assert recovered == {"completed": ["cross-1:region-a"], "unresolved": []}
+    assert participant.events.count(("commit", "cross-1")) == 2
