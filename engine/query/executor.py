@@ -21,6 +21,8 @@ from engine.storage.disk_manager import DiskManager
 from engine.storage.heap_file import RID
 from engine.storage.record import ColumnType, Schema
 from engine.table import Table
+from engine.recovery.wal import WAL
+from engine.transactions.manager import TransactionManager
 from .optimizer import CostBasedOptimizer
 from .parser import CreateIndexStmt, InsertStmt, Predicate, SelectStmt, parse_sql
 from .plan import IndexScanNode
@@ -59,6 +61,11 @@ class DatabaseEngine:
         self.catalog = Catalog(data_dir)
         self.index_manager = IndexManager()
         self.optimizer = CostBasedOptimizer()
+
+        # P3 M4 lifecycle foundation. Physical page writes are not yet routed
+        # through WAL; use Transaction.apply_page_update for WAL-safe page IO.
+        self.wal = WAL(os.path.join(data_dir, "foodbridge.wal"))
+        self.transactions = TransactionManager(self.wal)
 
         self.tables: dict[str, Table] = {}
         self.indexes: dict[str, dict[str, Any]] = {}
@@ -198,7 +205,13 @@ class DatabaseEngine:
             "kind": resolved,
             "index": idx_obj,
         }
-        for rid, row in tbl.scan():
+        for item in tbl.scan():
+            if isinstance(item, tuple) and len(item) == 2:
+                rid, row = item
+            else:
+                rid, row = item["row_id"], {
+                    c: item[c] for c in tbl.schema.column_names()
+                }
             self._index_insert(meta, row, rid)
 
         self.indexes[index_name] = meta
@@ -253,6 +266,16 @@ class DatabaseEngine:
             message=f"Created {meta['kind'].upper()} index {stmt.index_name} on {stmt.table}({', '.join(stmt.columns)})",
         )
 
+    def execute_select_statement(self, stmt: SelectStmt) -> ExecutionResult:
+        """Public structured SELECT entry point used by the ORM/API layer.
+
+        The API passes a SelectStmt directly, keeping user values out of SQL
+        string construction while reusing the normal optimizer and executor.
+        """
+        if not isinstance(stmt, SelectStmt):
+            raise TypeError("stmt must be a SelectStmt")
+        return self._exec_select(stmt)
+
     def _exec_select(self, stmt: SelectStmt) -> ExecutionResult:
         if stmt.table not in self.tables:
             raise KeyError(f"Unknown table: {stmt.table}")
@@ -286,7 +309,10 @@ class DatabaseEngine:
                 if self._matches_all(row, stmt.predicates):
                     matched_rows.append(self._project(row, stmt.columns))
         else:
-            for _rid, row in tbl.scan():
+            for item in tbl.scan():
+                row = item[1] if isinstance(item, tuple) and len(item) == 2 else item
+                if "row_id" in row and tbl.layout == "column":
+                    row = {c: row[c] for c in tbl.schema.column_names()}
                 if self._matches_all(row, stmt.predicates):
                     matched_rows.append(self._project(row, stmt.columns))
 
@@ -354,11 +380,16 @@ class DatabaseEngine:
             return dict(row)
         return {c: row[c] for c in columns}
 
+    def begin_transaction(self):
+        """Begin a WAL-tracked transaction (MVCC key/value foundation)."""
+        return self.transactions.begin()
+
     def close(self) -> None:
         for meta in self.indexes.values():
             if meta["kind"] == "lsm":
                 meta["index"].close()
         self.bp.flush_all()
+        self.wal.close()
         self.disk.close()
 
     def __enter__(self):

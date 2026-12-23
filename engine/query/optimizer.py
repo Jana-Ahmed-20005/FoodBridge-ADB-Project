@@ -81,7 +81,10 @@ class CostBasedOptimizer:
         maxs: dict[str, Any] = {c: None for c in col_names}
         row_count = 0
 
-        for _rid, row in tbl.scan():
+        for item in tbl.scan():
+            # Row layout yields (RID, row); ColumnStore yields a row dict
+            # containing its synthetic row_id field.
+            row = item[1] if isinstance(item, tuple) and len(item) == 2 else item
             row_count += 1
             for c in col_names:
                 val = row.get(c)

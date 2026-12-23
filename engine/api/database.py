@@ -107,6 +107,14 @@ class Database:
             raise TypeError("engine must be an existing DatabaseEngine")
         self.engine = engine
 
+    def transaction(self):
+        """Start a transaction lifecycle/MVCC context.
+
+        This foundation currently stages MVCC key/value writes; it does not
+        yet wrap Table.insert/update/delete in an atomic physical transaction.
+        """
+        return self.engine.begin_transaction()
+
     def table(self, name: str) -> QuerySet:
         name = _identifier(name, "table name")
         if name not in self.engine.tables:
@@ -130,38 +138,136 @@ class Database:
         columns: Iterable[str] | None = None, order_by: str | None = None,
         descending: bool = False, limit: int | None = None,
     ) -> list[dict[str, Any]]:
+        """Execute a safe structured SELECT through the query optimizer/executor.
+
+        Equality and comparison predicates are pushed into the M3 executor.
+        The API-only ``in`` and ``is_null`` operators are evaluated as residual
+        filters after executor execution because the current SQL predicate model
+        does not represent them yet.
+        """
         table = _identifier(table, "table name")
         if table not in self.engine.tables:
             raise KeyError(f"Unknown table: {table}")
+
         schema_cols = set(self.engine.tables[table].schema.column_names())
-        for col in (filters or {}):
-            _identifier(col, "column name")
-            if col not in schema_cols: raise ValueError(f"Unknown column: {col}")
         selected = list(columns) if columns is not None else None
         if selected is not None:
             for col in selected:
                 _identifier(col, "column name")
-                if col not in schema_cols: raise ValueError(f"Unknown column: {col}")
+                if col not in schema_cols:
+                    raise ValueError(f"Unknown column: {col}")
+
         if order_by is not None:
             _identifier(order_by, "column name")
-            if order_by not in schema_cols: raise ValueError(f"Unknown column: {order_by}")
-        if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit < 0):
+            if order_by not in schema_cols:
+                raise ValueError(f"Unknown column: {order_by}")
+
+        if limit is not None and (
+            isinstance(limit, bool) or not isinstance(limit, int) or limit < 0
+        ):
             raise ValueError("limit must be a non-negative integer")
-        rows = []
-        for item in self.engine.tables[table].scan():
-            # Row layout yields (RID, row); ColumnStore yields row dictionaries.
-            row = item[1] if isinstance(item, tuple) and len(item) == 2 else item
-            if self.engine.tables[table].layout == "column":
-                row = {k: v for k, v in row.items() if k != "row_id"}
-            if _matches(row, filters):
-                rows.append(row)
+
+        pushed_predicates = []
+        residual_filters: dict[str, Any] = {}
+        for col, condition in (filters or {}).items():
+            _identifier(col, "column name")
+            if col not in schema_cols:
+                raise ValueError(f"Unknown column: {col}")
+
+            if isinstance(condition, tuple) and len(condition) == 2:
+                op, expected = condition
+                op = str(op).lower()
+            else:
+                op, expected = "=", condition
+
+            if op not in _ALLOWED_OPS:
+                raise ValueError(f"Unsupported filter operator: {op}")
+            if op == "between" and (
+                not isinstance(expected, (tuple, list)) or len(expected) != 2
+            ):
+                raise ValueError("between expects a (lower, upper) pair")
+            if op == "in" and not isinstance(expected, (tuple, list, set, frozenset)):
+                raise ValueError("in expects a list, tuple, or set of values")
+            if op == "is_null" and not isinstance(expected, bool):
+                raise ValueError("is_null expects True or False")
+
+            if op in {"=", "!=", "<", "<=", ">", ">=", "between"}:
+                from engine.query.parser import Predicate
+                pushed_predicates.append(
+                    Predicate(column=col, op=op.upper(), value=expected)
+                )
+            else:
+                residual_filters[col] = (op, expected)
+
+        # Residual predicates need their columns available. Sorting also
+        # needs its key even when that key is not part of the final projection.
+        needs_post_projection = bool(residual_filters) or (
+            selected is not None and order_by is not None and order_by not in selected
+        )
+        if residual_filters:
+            executor_columns = None
+        elif selected is not None and order_by is not None and order_by not in selected:
+            executor_columns = list(dict.fromkeys([*selected, order_by]))
+        else:
+            executor_columns = selected
+        from engine.query.parser import SelectStmt
+        stmt = SelectStmt(
+            table=table,
+            columns=executor_columns,
+            predicates=pushed_predicates,
+            explain=False,
+        )
+        result = self.engine.execute_select_statement(stmt)
+        rows = result.rows
+
+        if residual_filters:
+            rows = [row for row in rows if _matches(row, residual_filters)]
+
         if order_by is not None:
-            rows.sort(key=lambda r: (r[order_by] is None, r[order_by]), reverse=descending)
-        if selected is not None:
-            rows = [{c: r[c] for c in selected} for r in rows]
+            rows.sort(
+                key=lambda row: (row[order_by] is None, row[order_by]),
+                reverse=descending,
+            )
+
+        if selected is not None and needs_post_projection:
+            rows = [{col: row[col] for col in selected} for row in rows]
+
         if limit is not None:
             rows = rows[:limit]
         return rows
+
+    def select_vectorized(self, table: str, *, filters: dict[str, Any] | None = None, columns: Iterable[str] | None = None, batch_size: int = 512) -> list[dict[str, Any]]:
+        """Run a structured SELECT through P1's batch operators.
+
+        This explicit path is an integration bridge; optimizer-based automatic
+        selection between row and vectorized execution is left to P4.
+        """
+        table = _identifier(table, "table name")
+        if table not in self.engine.tables:
+            raise KeyError(f"Unknown table: {table}")
+        from engine.query.parser import Predicate, SelectStmt
+        schema_cols = set(self.engine.tables[table].schema.column_names())
+        selected = list(columns) if columns is not None else None
+        if selected is not None:
+            for col in selected:
+                _identifier(col, "column name")
+                if col not in schema_cols:
+                    raise ValueError(f"Unknown column: {col}")
+        predicates = []
+        for col, condition in (filters or {}).items():
+            _identifier(col, "column name")
+            if col not in schema_cols:
+                raise ValueError(f"Unknown column: {col}")
+            op, value = condition if isinstance(condition, tuple) and len(condition) == 2 else ("=", condition)
+            op = str(op).upper()
+            if op not in {"=", "!=", "<", "<=", ">", ">=", "BETWEEN"}:
+                raise ValueError(f"Unsupported vectorized filter operator: {op}")
+            if op == "BETWEEN" and (not isinstance(value, (tuple, list)) or len(value) != 2):
+                raise ValueError("BETWEEN expects a (lower, upper) pair")
+            predicates.append(Predicate(column=col, op=op, value=value))
+        stmt = SelectStmt(table=table, columns=selected, predicates=predicates, explain=False)
+        from engine.integration.vectorized_select import VectorizedSelectAdapter
+        return VectorizedSelectAdapter(batch_size=batch_size).execute(self.engine.tables[table], stmt).rows
 
     def update(self, table: str, filters: dict[str, Any], **changes: Any) -> int:
         table = _identifier(table, "table name")
