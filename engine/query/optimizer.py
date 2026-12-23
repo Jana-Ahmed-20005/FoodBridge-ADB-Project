@@ -13,7 +13,7 @@ from typing import Any
 from engine.integration.vectorized_select import VectorizedSelectAdapter
 from engine.table import Table
 from .parser import Predicate, SelectStmt
-from .plan import FilterNode, IndexScanNode, PlanNode, ProjectNode, SeqScanNode
+from .plan import FilterNode, IndexScanNode, JoinNode, PlanNode, ProjectNode, SeqScanNode
 
 
 # Cost model constants (relative I/O and CPU units)
@@ -402,6 +402,72 @@ class CostBasedOptimizer:
         )
 
 
+
+    def estimate_join_cost(
+        self,
+        left_stats: TableStats,
+        right_stats: TableStats,
+        algorithm: str,
+    ) -> float:
+        """Estimate join cost for nested_loop vs hash join."""
+        l_rows = max(0, left_stats.row_count)
+        r_rows = max(0, right_stats.row_count)
+        if algorithm == "nested_loop":
+            return (
+                SEQ_PAGE_COST * left_stats.estimated_pages
+                + l_rows * SEQ_PAGE_COST * right_stats.estimated_pages
+                + CPU_TUPLE_COST * l_rows * r_rows
+            )
+        if algorithm == "hash":
+            return (
+                SEQ_PAGE_COST * (left_stats.estimated_pages + right_stats.estimated_pages)
+                + CPU_TUPLE_COST * (l_rows + r_rows) * 1.5
+            )
+        raise ValueError(f"Unsupported join algorithm: {algorithm}")
+
+    def optimize_join(
+        self,
+        left_tbl: Table,
+        right_tbl: Table,
+        left_on: str | list[str],
+        right_on: str | list[str] | None = None,
+        join_type: str = "inner",
+        force_refresh_stats: bool = False,
+    ) -> JoinNode:
+        """Choose the lowest estimated-cost join algorithm (hash vs nested_loop)."""
+        l_stats = self.collect_stats(left_tbl, force=force_refresh_stats)
+        r_stats = self.collect_stats(right_tbl, force=force_refresh_stats)
+        r_on = left_on if right_on is None else right_on
+
+        l_scan = SeqScanNode(
+            table=left_tbl.name,
+            layout=left_tbl.layout,
+            estimated_cost=self._estimate_seq_scan_cost(left_tbl, l_stats, None),
+            estimated_rows=float(l_stats.row_count),
+        )
+        r_scan = SeqScanNode(
+            table=right_tbl.name,
+            layout=right_tbl.layout,
+            estimated_cost=self._estimate_seq_scan_cost(right_tbl, r_stats, None),
+            estimated_rows=float(r_stats.row_count),
+        )
+
+        nl_cost = self.estimate_join_cost(l_stats, r_stats, "nested_loop")
+        hash_cost = self.estimate_join_cost(l_stats, r_stats, "hash")
+        chosen_algo = "hash" if hash_cost <= nl_cost else "nested_loop"
+        chosen_cost = min(hash_cost, nl_cost)
+        est_rows = float(max(l_stats.row_count, r_stats.row_count))
+
+        return JoinNode(
+            left=l_scan,
+            right=r_scan,
+            left_on=left_on,
+            right_on=r_on,
+            algorithm=chosen_algo,
+            join_type=join_type,
+            estimated_cost=chosen_cost,
+            estimated_rows=est_rows,
+        )
 
 
 def predicates_to_filters(predicates: list[Predicate]) -> dict[str, Any] | None:
