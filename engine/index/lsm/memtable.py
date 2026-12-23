@@ -1,14 +1,6 @@
 """MemTable: the in-memory, sorted part of the LSM tree.
 
 Owner: P2
-
-Every write lands here first, which is why LSM writes are fast: no disk I/O,
-just an insert into a sorted list. When the table gets big enough the LSM tree
-writes it out as one SSTable and starts a fresh one.
-
-A delete doesn't remove anything. It stores TOMBSTONE, a marker that says
-"this key was deleted". The marker has to survive into the SSTables, otherwise
-an older SSTable that still has the key would make it reappear on reads.
 """
 import bisect
 
@@ -38,17 +30,13 @@ class MemTable:
         self._set(key, TOMBSTONE)
 
     def get(self, key):
-        """Return the value, TOMBSTONE if deleted here, or None if never seen."""
         return self.values.get(key)
 
     def is_full(self) -> bool:
         return len(self.keys) >= self.max_entries or self.approx_bytes >= self.max_bytes
 
     def items(self, lo=None, hi=None):
-        """Yield (key, value) in key order, lo <= key <= hi (None = unbounded).
 
-        Tombstones are included: the caller decides what they mean.
-        """
         start = 0 if lo is None else bisect.bisect_left(self.keys, lo)
         for i in range(start, len(self.keys)):
             key = self.keys[i]

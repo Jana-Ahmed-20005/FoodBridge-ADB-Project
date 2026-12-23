@@ -1,0 +1,14 @@
+experiment,ops,mean_ms,std_ms,p50_ms,p95_ms,throughput_ops_sec,runs,workload,structure,disk_writes,disk_bytes,matched,auto_recommended
+insert_bplus,5000,473.995,9.883,476.497,476.626,10548.6,5,bulk_insert,BPlusTree,72,,,
+insert_lsm,5000,61.823,20.376,49.712,67.419,80876.3,5,bulk_insert,LSMTree,,202240,,
+point_hit_bplus,1000,40.492,0.184,40.523,40.543,24696.5,5,point_lookup_hit,BPlusTree,,,,
+point_hit_lsm,1000,206.27,8.837,205.635,207.723,4848.0,5,point_lookup_hit,LSMTree,,,,
+point_miss_bplus,1000,36.847,0.836,37.283,37.448,27139.3,5,point_lookup_miss,BPlusTree,,,,
+point_miss_lsm_bloom,1000,7.26,0.377,7.105,7.634,137737.6,5,point_lookup_miss,LSMTree_Bloom,,,,
+range_1pct_bplus,1,0.479,0.054,0.483,0.511,2086.2,5,expiry_range_1pct,BPlusTree,,,51,
+range_1pct_lsm,1,0.832,0.017,0.834,0.843,1202.4,5,expiry_range_1pct,LSMTree,,,51,
+range_1pct_fullscan,1,21.554,0.503,21.681,21.682,46.4,5,expiry_range_1pct,FullScan,,,51,
+read_heavy_90_10_bplus,2000,71.602,2.083,71.923,72.922,27932.2,5,read_heavy_90_10,BPlusTree,,,,bplus
+read_heavy_90_10_lsm,2000,343.231,8.831,342.958,345.167,5827.0,5,read_heavy_90_10,LSMTree,,,,bplus
+write_heavy_10_90_bplus,2000,75.803,0.589,75.931,76.12,26384.0,5,write_heavy_10_90,BPlusTree,,,,lsm
+write_heavy_10_90_lsm,2000,39.286,0.288,39.204,39.23,50908.9,5,write_heavy_10_90,LSMTree,,,,lsm

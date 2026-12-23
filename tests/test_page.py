@@ -393,3 +393,4 @@ def test_set_page_type():
     assert page.page_type == PageType.BTREE_LEAF
     assert page.get_record(0) == b"x"
     assert page.verify_checksum()
+

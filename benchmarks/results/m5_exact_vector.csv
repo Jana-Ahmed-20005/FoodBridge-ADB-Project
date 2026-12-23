@@ -1,0 +1,17 @@
+dataset_size,dim,k,metric,filtered,median_ms,qps,matches_reference
+500,32,10,cosine,False,9.1557,109.22,True
+500,32,10,cosine,True,3.9358,254.08,True
+500,32,10,euclidean,False,9.9023,100.99,True
+500,32,10,euclidean,True,4.1089,243.37,True
+1000,32,10,cosine,False,18.1456,55.11,True
+1000,32,10,cosine,True,7.9967,125.05,True
+1000,32,10,euclidean,False,19.8392,50.41,True
+1000,32,10,euclidean,True,8.2799,120.77,True
+2500,32,10,cosine,False,46.8145,21.36,True
+2500,32,10,cosine,True,19.7733,50.57,True
+2500,32,10,euclidean,False,51.3121,19.49,True
+2500,32,10,euclidean,True,21.7195,46.04,True
+5000,32,10,cosine,False,101.8965,9.81,True
+5000,32,10,cosine,True,42.5287,23.51,True
+5000,32,10,euclidean,False,107.2746,9.32,True
+5000,32,10,euclidean,True,44.2325,22.61,True

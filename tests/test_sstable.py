@@ -6,7 +6,7 @@ from engine.index.lsm.memtable import TOMBSTONE, MemTable
 from engine.index.lsm.sstable import SSTable
 
 
-# ---- serde ---------------------------------------------------------------
+#  serde 
 
 @pytest.mark.parametrize("value", [
     0, -5, 2**62, 3.25, True, False, "", "Dairy", "مخزن", b"\x00\xff",
@@ -24,7 +24,7 @@ def test_serde_rejects_unsupported_types():
         serde.encode(None)
 
 
-# ---- memtable ------------------------------------------------------------
+#  memtable
 
 def test_memtable_keeps_keys_sorted_and_latest_value():
     m = MemTable()
@@ -66,7 +66,7 @@ def test_memtable_rejects_none():
         MemTable().put("a", None)
 
 
-# ---- sstable -------------------------------------------------------------
+#  sstable 
 
 def build(tmp_path, n=5000, name="t.sst"):
     items = [((f"S-{i % 50:02d}", i), (i, i % 7)) for i in range(n)]

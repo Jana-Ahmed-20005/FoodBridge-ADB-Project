@@ -158,7 +158,7 @@ python -m data_gen.foodbridge_gen --donors 200 --charities 100 \
 ### Start the CLI
 
 ```bash
-python cli.py --data-dir data/ --buffer-frames 64 --policy lru
+python cli.py --data-dir db_store/ --load-csv data/ --buffer-frames 64 --policy lru
 ```
 
 ### Example queries

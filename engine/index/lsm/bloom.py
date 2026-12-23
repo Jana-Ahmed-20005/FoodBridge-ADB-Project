@@ -1,23 +1,6 @@
 """Bloom filter: a small bit array that answers "is this key maybe in the file?"
 
 Owner: P2
-
-  - "No"    -> the key is definitely not there. We skip the SSTable entirely.
-  - "Maybe" -> we have to read the block to find out (it might be a false
-               positive).
-
-It never says "no" for a key that was added (no false negatives), which is
-what makes skipping safe.
-
-Sizing, for n keys and a target false-positive rate p:
-    bits   m = -n * ln(p) / (ln 2)^2
-    hashes k = (m / n) * ln 2
-With p = 1% that is about 9.6 bits and 7 hash functions per key.
-
-We need hash values that are the same every time the program runs (the filter
-is saved to disk). Python's built-in hash() is randomised per process for
-strings, so we use blake2b and derive the k positions from two 64-bit halves
-("double hashing": h1 + i*h2).
 """
 import hashlib
 import math
