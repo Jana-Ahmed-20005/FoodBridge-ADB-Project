@@ -1,12 +1,45 @@
-__pycache__/
-*.pyc
-.venv/
+# Python virtual environment
 venv/
-.env
+.venv/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
 .pytest_cache/
-data/*
-!data/.gitkeep
-*.db
-*.col
-*.sst
-*.blob
+.mypy_cache/
+.ruff_cache/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Node.js
+node_modules/
+frontend/node_modules/
+
+# Frontend build output
+frontend/dist/
+frontend/build/
+
+# Logs
+*.log
+logs/
+
+# Generated data
+data/
+data_gen/output/
+*.csv
+
+# IDE files
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Coverage
+.coverage
+htmlcov/
