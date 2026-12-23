@@ -269,7 +269,12 @@ class BufferPool:
             file_id, page_id = frame.key
             wal = frame.wal if frame.wal is not None else self._wal
             if wal is not None and frame.page.page_lsn > 0:
-                wal.flush()
+                # The page must never reach disk before the WAL record that
+                # produced its current image is durable.
+                if hasattr(wal, "force"):
+                    wal.force(frame.page.page_lsn)
+                else:
+                    wal.flush()
             frame.page.compute_checksum()
             self.disk.write_page(file_id, page_id, frame.page.data)
             frame.is_dirty = False

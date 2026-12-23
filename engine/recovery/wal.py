@@ -61,6 +61,23 @@ class WAL:
         return lsn
     def abort(self, txid: int) -> int:
         return self.append(LogRecord(0, LogType.ABORT, txid), force=True)
+    def force(self, lsn: int) -> None:
+        """Make every WAL record through *lsn* durable before a page is written.
+
+        LSNs are byte offsets in this WAL. This implementation forces the
+        complete current WAL (which is stronger than forcing only a prefix).
+        """
+        if isinstance(lsn, bool) or not isinstance(lsn, int) or lsn < 0:
+            raise ValueError("lsn must be a non-negative integer")
+        with self._lock:
+            if lsn and lsn >= self._next_lsn:
+                raise ValueError(f"LSN {lsn} does not exist in this WAL")
+            self.flush()
+
+    def flush_up_to(self, lsn: int) -> None:
+        """Compatibility alias for callers that use force-by-LSN terminology."""
+        self.force(lsn)
+
     def flush(self) -> None:
         with self._lock:
             self._file.flush(); os.fsync(self._file.fileno())

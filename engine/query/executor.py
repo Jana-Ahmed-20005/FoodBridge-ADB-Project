@@ -69,6 +69,9 @@ class DatabaseEngine:
         # P3 M4 lifecycle foundation. Physical page writes are not yet routed
         # through WAL; use Transaction.apply_page_update for WAL-safe page IO.
         self.wal = WAL(os.path.join(data_dir, "foodbridge.wal"))
+        # Every dirty-page writeback must force the WAL through that page's
+        # PageLSN before DiskManager writes the page image.
+        self.bp._wal = self.wal
         self.lock_manager = LockManager()
         self.transactions = TransactionManager(self.wal, lock_manager=self.lock_manager)
         self.physical_transactions = PhysicalTransactions(self.transactions, self.bp)

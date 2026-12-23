@@ -115,9 +115,10 @@ class DatabaseEmbeddingSync:
         if not text:
             # Empty text means no searchable representation; deactivate old vector.
             return self.outbox.enqueue("delete", namespaced_sid, None)
+        # Store only the metadata fields explicitly configured for this source.
+        # The source identity is already carried separately by the outbox's
+        # source_id column (including its optional table-specific prefix).
         metadata = {f: row[f] for f in source.metadata_fields if f in row}
-        metadata["source_table"] = table
-        metadata[source.source_id_field] = sid
         return self.outbox.enqueue("upsert", namespaced_sid, text, metadata)
 
     def record_deleted(self, table: str, old_row: dict[str, Any]):
