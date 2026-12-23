@@ -23,6 +23,7 @@ from engine.storage.record import ColumnType, Schema
 from engine.table import Table
 from engine.recovery.wal import WAL
 from engine.transactions.manager import TransactionManager
+from .joins import join_tables
 from .optimizer import CostBasedOptimizer
 from .parser import CreateIndexStmt, InsertStmt, Predicate, SelectStmt, parse_sql
 from .plan import IndexScanNode
@@ -383,6 +384,41 @@ class DatabaseEngine:
     def begin_transaction(self):
         """Begin a WAL-tracked transaction (MVCC key/value foundation)."""
         return self.transactions.begin()
+
+
+    def execute_join(
+        self,
+        left_table: str,
+        right_table: str,
+        left_on: str | list[str],
+        right_on: str | list[str] | None = None,
+        *,
+        algorithm: str = "hash",
+        join_type: str = "inner",
+        left_prefix: str | None = None,
+        right_prefix: str | None = None,
+    ) -> ExecutionResult:
+        """Execute a join between two registered tables using P2's join operators."""
+        if left_table not in self.tables:
+            raise KeyError(f"Unknown table: {left_table}")
+        if right_table not in self.tables:
+            raise KeyError(f"Unknown table: {right_table}")
+        rows = join_tables(
+            self.tables[left_table],
+            self.tables[right_table],
+            left_on,
+            right_on,
+            algorithm=algorithm,
+            join_type=join_type,
+            left_prefix=left_prefix,
+            right_prefix=right_prefix,
+        )
+        r_on = left_on if right_on is None else right_on
+        plan_str = (
+            f"Join(algo={algorithm}, type={join_type}, "
+            f"left={left_table}.{left_on}, right={right_table}.{r_on})"
+        )
+        return ExecutionResult(rows=rows, plan=plan_str, rows_affected=len(rows))
 
     def close(self) -> None:
         for meta in self.indexes.values():
