@@ -6,6 +6,8 @@ from threading import RLock
 from typing import Any, Protocol
 
 from engine.transactions.mvcc import MVCCStore
+from engine.transactions.lock_manager import LockMode, LockTimeoutError
+from engine.transactions.deadlock import DeadlockError
 
 
 class TransactionError(RuntimeError):
@@ -19,7 +21,7 @@ class TransactionStatus(str, Enum):
 
 
 class LockManagerProtocol(Protocol):
-    def acquire(self, txid: int, resource: Any, mode: str = "X") -> Any: ...
+    def acquire(self, tx_id: int, resource_id: Any, mode: LockMode = LockMode.EXCLUSIVE, *, timeout: float | None = None) -> Any: ...
     def release_all(self, txid: int) -> Any: ...
 
 
@@ -114,12 +116,32 @@ class TransactionManager:
             self._release_locks(tx.txid)
             return abort_lsn
 
-    def acquire_lock(self, tx: Transaction, resource: Any, mode: str = "X"):
-        """Acquire a P2 lock using the agreed adapter contract."""
+    def acquire_lock(
+        self,
+        tx: Transaction,
+        resource: Any,
+        mode: LockMode | str = LockMode.EXCLUSIVE,
+        *,
+        timeout: float | None = None,
+    ):
+        """Acquire an S/X lock from P2 and retain it until commit/abort.
+
+        A deadlock victim or lock-timeout transaction is aborted immediately so
+        its previously held locks are not leaked.
+        """
         self._require_active(tx)
         if self.lock_manager is None:
             raise TransactionError("no lock manager is configured")
-        return self.lock_manager.acquire(tx.txid, resource, mode)
+        try:
+            normalized_mode = mode if isinstance(mode, LockMode) else LockMode(mode)
+            return self.lock_manager.acquire(
+                tx.txid, resource, normalized_mode, timeout=timeout
+            )
+        except (DeadlockError, LockTimeoutError):
+            # P2 marks a deadlock victim's waiting request as aborted. P3 must
+            # finish that transaction and release any locks it already holds.
+            self.abort(tx)
+            raise
 
     def log_page_update(self, tx: Transaction, file_id: int, page_id: int, before_image: bytes, after_image: bytes) -> int:
         """Append a physical update record; caller remains responsible for page write ordering."""

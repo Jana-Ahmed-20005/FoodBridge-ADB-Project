@@ -23,6 +23,7 @@ from engine.storage.record import ColumnType, Schema
 from engine.table import Table
 from engine.recovery.wal import WAL
 from engine.transactions.manager import TransactionManager
+from engine.transactions.lock_manager import LockManager
 from .joins import join_tables
 from .optimizer import CostBasedOptimizer
 from .parser import CreateIndexStmt, InsertStmt, Predicate, SelectStmt, parse_sql
@@ -66,7 +67,9 @@ class DatabaseEngine:
         # P3 M4 lifecycle foundation. Physical page writes are not yet routed
         # through WAL; use Transaction.apply_page_update for WAL-safe page IO.
         self.wal = WAL(os.path.join(data_dir, "foodbridge.wal"))
-        self.transactions = TransactionManager(self.wal)
+        # P2 provides the lock manager; P3 wires it into transaction lifecycle.
+        self.lock_manager = LockManager()
+        self.transactions = TransactionManager(self.wal, lock_manager=self.lock_manager)
 
         self.tables: dict[str, Table] = {}
         self.indexes: dict[str, dict[str, Any]] = {}

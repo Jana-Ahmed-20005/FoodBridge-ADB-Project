@@ -81,3 +81,44 @@ def test_routed_operations_delegate_to_p1_router():
     assert routed.insert("donations", {"region_id": 3}) == ("insert", "donations", 3)
     assert routed.get(3, "donations", 10) == ("get", 3, "donations", 10)
     assert routed.scan_region(3, "donations", status="available") == ("scan", 3, "donations", {"status": "available"})
+
+
+def test_engine_wires_p2_lock_manager_into_transaction_manager(tmp_path):
+    from engine.transactions import LockMode
+
+    with DatabaseEngine(data_dir=str(tmp_path / "db")) as engine:
+        tx = engine.begin_transaction()
+        assert engine.transactions.lock_manager is engine.lock_manager
+        assert engine.transactions.acquire_lock(tx, "row:regions:1", LockMode.SHARED)
+        assert engine.lock_manager.held_locks(tx.txid)["row:regions:1"] is LockMode.SHARED
+        tx.commit()
+        assert engine.lock_manager.held_locks(tx.txid) == {}
+
+
+def test_transaction_lock_upgrade_and_abort_release(tmp_path):
+    from engine.transactions import LockMode
+
+    with DatabaseEngine(data_dir=str(tmp_path / "db")) as engine:
+        tx = engine.begin_transaction()
+        engine.transactions.acquire_lock(tx, "row:regions:2", LockMode.SHARED)
+        engine.transactions.acquire_lock(tx, "row:regions:2", LockMode.EXCLUSIVE)
+        assert engine.lock_manager.held_locks(tx.txid)["row:regions:2"] is LockMode.EXCLUSIVE
+        tx.abort()
+        assert engine.lock_manager.held_locks(tx.txid) == {}
+
+
+def test_lock_timeout_aborts_transaction_and_releases_held_locks(tmp_path):
+    from engine.transactions import LockMode, LockTimeoutError, TransactionStatus
+
+    with DatabaseEngine(data_dir=str(tmp_path / "db")) as engine:
+        holder = engine.begin_transaction()
+        waiter = engine.begin_transaction()
+        engine.transactions.acquire_lock(holder, "row:regions:3", LockMode.EXCLUSIVE)
+        engine.transactions.acquire_lock(waiter, "row:regions:4", LockMode.SHARED)
+        with pytest.raises(LockTimeoutError):
+            engine.transactions.acquire_lock(
+                waiter, "row:regions:3", LockMode.EXCLUSIVE, timeout=0.01
+            )
+        assert waiter.status is TransactionStatus.ABORTED
+        assert engine.lock_manager.held_locks(waiter.txid) == {}
+        holder.abort()
