@@ -1,7 +1,7 @@
 """Raft consensus simulation for FoodBridge (M5 - P2).
 
 Adapted from CSAI 302 Lab 9 (raft.py) with support for FoodBridge table
-commands: ("insert", table, key, record), ("delete", table, key), ("set", k, v).
+commands and durable 2PC participant transaction commands.
 """
 import copy
 import random
@@ -87,6 +87,11 @@ class RaftNode:
         self.kv = {}
         self.tables = {}
 
+        # 2PC participant state replicated across nodes
+        self.tx_states = {}   # txid -> ACTIVE | PREPARED | COMMITTED | ABORTED
+        self.tx_staged = {}   # txid -> list of staged commands
+        self.tx_locks = {}    # (table, key) -> txid holding prepared lock
+
         self.votes = set()
         self.next_index = {}
         self.match_index = {}
@@ -125,6 +130,19 @@ class RaftNode:
             self.voted_for = None
         self.state = FOLLOWER
 
+    def _apply_data_cmd(self, cmd):
+        op = cmd[0]
+        if op == "set":
+            self.kv[cmd[1]] = copy.deepcopy(cmd[2])
+        elif op == "insert":
+            self.tables.setdefault(cmd[1], {})[cmd[2]] = copy.deepcopy(cmd[3])
+        elif op == "delete":
+            self.tables.get(cmd[1], {}).pop(cmd[2], None)
+
+    def _unlock_tx(self, txid):
+        for lock_key in [k for k, owner in self.tx_locks.items() if owner == txid]:
+            del self.tx_locks[lock_key]
+
     def apply_committed(self, now):
         while self.last_applied < self.commit_index:
             self.last_applied += 1
@@ -132,12 +150,38 @@ class RaftNode:
             if not cmd:
                 continue
             op = cmd[0]
-            if op == "set":
-                self.kv[cmd[1]] = copy.deepcopy(cmd[2])
-            elif op == "insert":
-                self.tables.setdefault(cmd[1], {})[cmd[2]] = copy.deepcopy(cmd[3])
-            elif op == "delete":
-                self.tables.get(cmd[1], {}).pop(cmd[2], None)
+            if op in ("set", "insert", "delete"):
+                self._apply_data_cmd(cmd)
+            elif op == "tx_begin":
+                txid = cmd[1]
+                self.tx_states.setdefault(txid, "ACTIVE")
+                self.tx_staged.setdefault(txid, [])
+            elif op == "tx_stage":
+                txid, inner = cmd[1], cmd[2]
+                if self.tx_states.get(txid) == "ACTIVE":
+                    self.tx_staged.setdefault(txid, []).append(copy.deepcopy(inner))
+            elif op == "tx_prepare":
+                txid, keys = cmd[1], cmd[2]
+                if self.tx_states.get(txid) in ("ACTIVE", "PREPARED"):
+                    self.tx_states[txid] = "PREPARED"
+                    for lock_key in keys:
+                        self.tx_locks[tuple(lock_key)] = txid
+            elif op == "tx_commit":
+                txid = cmd[1]
+                if self.tx_states.get(txid) == "COMMITTED":
+                    continue
+                for inner in self.tx_staged.get(txid, ()):
+                    self._apply_data_cmd(inner)
+                self.tx_staged.pop(txid, None)
+                self._unlock_tx(txid)
+                self.tx_states[txid] = "COMMITTED"
+            elif op == "tx_abort":
+                txid = cmd[1]
+                if self.tx_states.get(txid) == "ABORTED":
+                    continue
+                self.tx_staged.pop(txid, None)
+                self._unlock_tx(txid)
+                self.tx_states[txid] = "ABORTED"
 
     def tick(self, now):
         if self.state == LEADER:
