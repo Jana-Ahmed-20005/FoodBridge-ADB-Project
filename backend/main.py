@@ -8,12 +8,23 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from engine.query.executor import DatabaseEngine
 from engine.api.database import Database
+from contextlib import asynccontextmanager
 
 DATA_DIR = os.getenv("FOODBRIDGE_DATA_DIR", str(ROOT / "data"))
 engine = DatabaseEngine(data_dir=DATA_DIR)
 engine.init_foodbridge_schema()
 db = Database(engine)
-app = FastAPI(title="FoodBridge API", version="1.0.0")
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    db.close()
+
+
+app = FastAPI(
+    title="FoodBridge API",
+    version="1.0.0",
+    lifespan=lifespan
+)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173"], allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 
 TABLES = set(engine.tables)
@@ -51,3 +62,7 @@ def dashboard():
             if status in {"unsafe","alert","critical","out_of_range"}: alerts+=1
     except Exception: pass
     return {"food_rescued_kg":sumcol("donations","original_kg"),"donations":count("donations"),"available_kg":sumcol("inventory","available_kg"),"charities":count("charities"),"inventory_records":count("inventory"),"allocations":count("allocations"),"shipments":count("shipments"),"transfers":count("transfers"),"temperature_alerts":alerts,"recent_donations":recent}
+
+@app.on_event("shutdown")
+def shutdown_database():
+    db.close()
