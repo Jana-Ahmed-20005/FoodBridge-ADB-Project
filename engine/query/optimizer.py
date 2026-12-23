@@ -10,6 +10,7 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+from engine.integration.vectorized_select import VectorizedSelectAdapter
 from engine.table import Table
 from .parser import Predicate, SelectStmt
 from .plan import FilterNode, IndexScanNode, PlanNode, ProjectNode, SeqScanNode
@@ -53,13 +54,19 @@ class OptimizationResult:
     candidates: list[SeqScanNode | IndexScanNode]
     index_meta: dict[str, Any] | None = None
     table_stats: TableStats | None = None
+    use_vectorized: bool = False
 
 
 class CostBasedOptimizer:
     """Cost-based optimizer for single-table SELECT queries."""
 
-    def __init__(self, rows_per_page: float = ROWS_PER_PAGE):
+    def __init__(
+        self,
+        rows_per_page: float = ROWS_PER_PAGE,
+        vectorized_adapter: VectorizedSelectAdapter | None = None,
+    ):
         self.rows_per_page = rows_per_page
+        self.vectorized_adapter = vectorized_adapter
         self._stats_cache: dict[str, TableStats] = {}
 
     def invalidate_stats(self, table_name: str | None = None) -> None:
@@ -379,13 +386,36 @@ class CostBasedOptimizer:
             estimated_rows=root.estimated_rows,
         )
 
+        use_vectorized = False
+        if isinstance(chosen_scan, SeqScanNode) and self.vectorized_adapter is not None:
+            filters = predicates_to_filters(stmt.predicates)
+            if filters is not None and self.vectorized_adapter.can_execute(tbl, filters, stmt.columns):
+                use_vectorized = True
+
         return OptimizationResult(
             plan=proj_node,
             scan_plan=chosen_scan,
             candidates=all_candidates,
             index_meta=chosen_meta,
             table_stats=stats,
+            use_vectorized=use_vectorized,
         )
+
+
+
+
+def predicates_to_filters(predicates: list[Predicate]) -> dict[str, Any] | None:
+    """Convert SQL Predicate objects into VectorizedSelectAdapter filter dict.
+
+    Returns None if a column appears multiple times so the caller falls back
+    safely to the row-based executor.
+    """
+    filters: dict[str, Any] = {}
+    for p in predicates:
+        if p.column in filters:
+            return None
+        filters[p.column] = (p.op, p.value)
+    return filters
 
 
 def _is_numeric(val: Any) -> bool:

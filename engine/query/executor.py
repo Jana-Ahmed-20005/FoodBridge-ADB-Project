@@ -24,7 +24,8 @@ from engine.table import Table
 from engine.recovery.wal import WAL
 from engine.transactions.manager import TransactionManager
 from .joins import join_tables
-from .optimizer import CostBasedOptimizer
+from engine.integration.vectorized_select import VectorizedSelectAdapter
+from .optimizer import CostBasedOptimizer, predicates_to_filters
 from .parser import CreateIndexStmt, InsertStmt, Predicate, SelectStmt, parse_sql
 from .plan import IndexScanNode
 from .visualizer import format_plan
@@ -61,7 +62,8 @@ class DatabaseEngine:
         self.bp = BufferPool(self.disk, num_frames=buffer_frames, policy=policy)
         self.catalog = Catalog(data_dir)
         self.index_manager = IndexManager()
-        self.optimizer = CostBasedOptimizer()
+        self.vectorized_adapter = VectorizedSelectAdapter()
+        self.optimizer = CostBasedOptimizer(vectorized_adapter=self.vectorized_adapter)
 
         # P3 M4 lifecycle foundation. Physical page writes are not yet routed
         # through WAL; use Transaction.apply_page_update for WAL-safe page IO.
@@ -309,6 +311,8 @@ class DatabaseEngine:
                 row = tbl.get(rid)
                 if self._matches_all(row, stmt.predicates):
                     matched_rows.append(self._project(row, stmt.columns))
+        elif opt_res.use_vectorized and (filters := predicates_to_filters(stmt.predicates)) is not None and self.vectorized_adapter.can_execute(tbl, filters, stmt.columns):
+            matched_rows = self.vectorized_adapter.execute(tbl, filters, stmt.columns)
         else:
             for item in tbl.scan():
                 row = item[1] if isinstance(item, tuple) and len(item) == 2 else item
