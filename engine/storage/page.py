@@ -1,4 +1,21 @@
 """Slotted page format. Owner: P1.
+
+Layout:
+| Header (24 B) | Slot directory -> ... free space ... <- Records |
+
+Header: page_id(I) num_slots(H) free_space_start(H) free_space_end(H)
+        page_type(B) flags(B) page_lsn(Q, reserved for M4/ARIES) checksum(I)
+
+Notes:
+- A deleted record keeps its slot with length = 0 (tombstone), so RIDs
+  (page_id, slot_id) never shift. Tombstone slots are never reused
+  (documented limitation: the slot directory only grows).
+- Compaction is lazy: delete/update leave holes, and compact() runs only
+  when an insert/update needs the space.
+- The checksum covers the header (except the checksum field) and the body.
+- Page wraps the bytearray it is given WITHOUT copying, so the buffer pool's
+  frame sees every change. An all-zero buffer (never-written page returned by
+  the DiskManager) is initialised as an empty page.
 """
 
 import struct
@@ -101,6 +118,12 @@ class Page:
             page_lsn,
             checksum
         )
+
+    def set_page_type(self, page_type: PageType) -> None:
+        """Change the page type (e.g. a fresh page from the buffer pool)."""
+        h = self._get_header()
+        self._write_header(h[1], h[2], h[3], int(page_type), h[5], h[6], 0)
+        self.compute_checksum()
 
     # Convenience accessors (used by HeapFile / B+ Tree).
     @property
