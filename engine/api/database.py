@@ -237,15 +237,15 @@ class Database:
         return rows
 
     def select_vectorized(self, table: str, *, filters: dict[str, Any] | None = None, columns: Iterable[str] | None = None, batch_size: int = 512) -> list[dict[str, Any]]:
-        """Run a structured SELECT through P1's batch operators.
+        """Run a compatible scan/filter/project query through P1 batch operators.
 
-        This explicit path is an integration bridge; optimizer-based automatic
-        selection between row and vectorized execution is left to P4.
+        This explicit path remains available while P4 integrates automatic
+        vectorized plan selection into the optimizer and executor.
         """
         table = _identifier(table, "table name")
         if table not in self.engine.tables:
             raise KeyError(f"Unknown table: {table}")
-        from engine.query.parser import Predicate, SelectStmt
+
         schema_cols = set(self.engine.tables[table].schema.column_names())
         selected = list(columns) if columns is not None else None
         if selected is not None:
@@ -253,21 +253,25 @@ class Database:
                 _identifier(col, "column name")
                 if col not in schema_cols:
                     raise ValueError(f"Unknown column: {col}")
-        predicates = []
+
+        # Keep the API's familiar validation messages before adapter dispatch.
         for col, condition in (filters or {}).items():
             _identifier(col, "column name")
             if col not in schema_cols:
                 raise ValueError(f"Unknown column: {col}")
             op, value = condition if isinstance(condition, tuple) and len(condition) == 2 else ("=", condition)
             op = str(op).upper()
-            if op not in {"=", "!=", "<", "<=", ">", ">=", "BETWEEN"}:
+            if op not in {"=", "==", "!=", "<>", "<", "<=", ">", ">=", "BETWEEN"}:
                 raise ValueError(f"Unsupported vectorized filter operator: {op}")
             if op == "BETWEEN" and (not isinstance(value, (tuple, list)) or len(value) != 2):
                 raise ValueError("BETWEEN expects a (lower, upper) pair")
-            predicates.append(Predicate(column=col, op=op, value=value))
-        stmt = SelectStmt(table=table, columns=selected, predicates=predicates, explain=False)
+
         from engine.integration.vectorized_select import VectorizedSelectAdapter
-        return VectorizedSelectAdapter(batch_size=batch_size).execute(self.engine.tables[table], stmt).rows
+        adapter = VectorizedSelectAdapter(batch_size=batch_size)
+        target = self.engine.tables[table]
+        if not adapter.can_execute(target, filters=filters, projections=selected):
+            raise ValueError("Query is not supported by the vectorized scan adapter")
+        return adapter.execute(target, filters=filters, projections=selected)
 
     def update(self, table: str, filters: dict[str, Any], **changes: Any) -> int:
         table = _identifier(table, "table name")

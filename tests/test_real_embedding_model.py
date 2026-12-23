@@ -1,4 +1,7 @@
-from sentence_transformers import SentenceTransformer
+import pytest
+
+sentence_transformers = pytest.importorskip("sentence_transformers")
+SentenceTransformer = sentence_transformers.SentenceTransformer
 
 def test_real_embedding_model():
     model = SentenceTransformer(
