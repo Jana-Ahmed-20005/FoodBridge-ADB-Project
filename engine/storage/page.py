@@ -124,11 +124,26 @@ class Page:
         h = self._get_header()
         self._write_header(h[1], h[2], h[3], int(page_type), h[5], h[6], 0)
         self.compute_checksum()
+    @property
+    def page_lsn(self) -> int:
+        """LSN of the latest WAL record reflected on this page."""
+        return self._get_header()[6]
 
-    # Convenience accessors (used by HeapFile / B+ Tree).
+    def set_page_lsn(self, lsn: int) -> None:
+        if isinstance(lsn, bool) or not isinstance(lsn, int) or lsn < 0 or lsn > 0xFFFFFFFFFFFFFFFF:
+            raise ValueError("page LSN must be an unsigned 64-bit integer")
+        h = self._get_header()
+        self._write_header(h[1], h[2], h[3], h[4], h[5], lsn, 0)
+        self.compute_checksum()
+
     @property
     def num_slots(self) -> int:
         return self._get_header()[1]
+
+    @property
+    def num_slots(self) -> int:
+        return self._get_header()[1]
+
 
     @property
     def page_type(self) -> PageType:
