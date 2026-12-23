@@ -1,0 +1,5 @@
+metric,value
+select_vectorized_ms,9.985
+select_row_based_ms,6.638
+mvcc_tx_per_sec,492.5
+aries_recovery_ms,2.39

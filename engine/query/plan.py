@@ -164,3 +164,34 @@ class ProjectNode(PlanNode):
         child_str = self.child.to_inline_str() if self.child else ""
         proj = "*" if self.columns is None else ", ".join(self.columns)
         return f"{child_str} -> Project({proj})" if child_str else f"Project({proj})"
+
+
+@dataclass
+class JoinNode(PlanNode):
+    """Physical join operator comparing nested-loop and hash join plans."""
+
+    left: PlanNode | None = None
+    right: PlanNode | None = None
+    left_on: str | list[str] = ""
+    right_on: str | list[str] = ""
+    algorithm: str = "hash"
+    join_type: str = "inner"
+
+    def children(self) -> list[PlanNode]:
+        return [c for c in (self.left, self.right) if c is not None]
+
+    def label(self) -> str:
+        return f"Join ({self.algorithm})"
+
+    def details(self) -> list[str]:
+        return [
+            f"Type: {self.join_type}",
+            f"On: {self.left_on} = {self.right_on}",
+            f"Estimated Cost: {self.estimated_cost:.2f}",
+            f"Estimated Rows: {self.estimated_rows:.2f}",
+        ]
+
+    def to_inline_str(self) -> str:
+        l_str = self.left.to_inline_str() if self.left else ""
+        r_str = self.right.to_inline_str() if self.right else ""
+        return f"Join({self.algorithm}, {self.join_type}, {self.left_on}={self.right_on})[{l_str}, {r_str}]"

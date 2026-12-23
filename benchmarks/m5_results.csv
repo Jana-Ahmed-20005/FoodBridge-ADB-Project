@@ -1,0 +1,5 @@
+metric,value
+shard_route_avg_us,0.21
+raft_election_ms,0.893
+raft_leader_count,1
+raft_avg_write_ms,0.077
